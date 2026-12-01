@@ -1,0 +1,17 @@
+cff-version: 1.2.0
+message: "If you use med2s, please cite it as below. A methods paper is in preparation."
+title: "med2s for Python: Mediation in staggered-adoption difference-in-differences"
+type: software
+authors:
+  - family-names: Matherly
+    given-names: Ted
+    affiliation: University of Oklahoma
+version: 1.0.0
+license: MIT
+repository-code: "https://github.com/jemather/med2s-py"
+url: "https://jemather.github.io/med2s/"
+keywords:
+  - mediation
+  - difference-in-differences
+  - staggered adoption
+  - Python

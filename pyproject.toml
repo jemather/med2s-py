@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "med2s"
+version = "1.0.0"
+description = "Natural direct and indirect effects in staggered-adoption difference-in-differences (two-stage DiD first stage)"
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "Ted Matherly" }]
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24", "scipy>=1.10", "pandas>=2.0"]
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+
+[project.urls]
+Homepage = "https://github.com/jemather/med2s-py"
+Documentation = "https://jemather.github.io/med2s/python/"
+
+[tool.setuptools.packages.find]
+where = ["src"]
