@@ -31,7 +31,11 @@ def _load(draws):
     if isinstance(draws, pd.DataFrame):
         df = draws
     else:
-        df = pd.read_csv(draws)
+        # parse every float exactly, so a saved file reproduces the same
+        # numbers: pandas 2's default parser can be off in the last bit
+        # (pandas 3 is exact by default and deprecates the option)
+        exact = {} if int(pd.__version__.split(".")[0]) >= 3 else {"float_precision": "round_trip"}
+        df = pd.read_csv(draws, **exact)
     meta = dict(df.attrs)
     for k in ("level", "mediator", "adjust"):
         if f"meta_{k}" in df.columns:
