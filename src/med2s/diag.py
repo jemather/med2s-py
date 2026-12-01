@@ -1,7 +1,7 @@
-"""med2s_diag: anticipation check, placebo grid, trend tests (D1, D4), clusters.
+"""med2s_diag: anticipation check, placebo grid, unit-trend and joint-growth tests, clusters.
 
 A port of the Stata package's med2s_diag.ado (1.0.0) and the Mata behind it
-(_med2s_att, _med2s_d4es). Every returned scalar keeps its Stata r() name.
+(_med2s_att, _med2s_growthes). Every returned scalar keeps its Stata r() name.
 """
 from __future__ import annotations
 
@@ -55,19 +55,19 @@ class Med2sDiag:
             L += ["PLACEBO GRID (b_adj should be stable across windows)",
                   self.placebo.to_string(index=False, float_format=lambda v: f"{v:.4f}")]
         if "trend" in self.tests:
-            L += ["TREND (D1): unit-specific trends in untreated first-stage residuals",
-                  f"  M (gate) F {f(r['d1_m_f'], 8, 3)}  t {f(r['d1_m_t'], 7, 2)}  p {f(r['d1_m_p'])}",
-                  f"  Y        F {f(r['d1_y_f'], 8, 3)}  t {f(r['d1_y_t'], 7, 2)}  p {f(r['d1_y_p'])}",
-                  f"  unit trend slopes Y on M: beta {f(r['d1_slope'])}, corr {f(r['d1_corr'], 6, 3)}",
-                  "  -> UNIT TRENDS IN M (p < 0.05): report as a limitation." if r["d1_flag"] == 1 else
+            L += ["UNIT TRENDS: unit-specific trends in untreated first-stage residuals",
+                  f"  M (gate) F {f(r['trend_m_f'], 8, 3)}  t {f(r['trend_m_t'], 7, 2)}  p {f(r['trend_m_p'])}",
+                  f"  Y        F {f(r['trend_y_f'], 8, 3)}  t {f(r['trend_y_t'], 7, 2)}  p {f(r['trend_y_p'])}",
+                  f"  unit trend slopes Y on M: beta {f(r['trend_slope'])}, corr {f(r['trend_corr'], 6, 3)}",
+                  "  -> UNIT TRENDS IN M (p < 0.05): report as a limitation." if r["trend_flag"] == 1 else
                   "  -> no unit trends detected in M.",
-                  f"TREND (D4): event-time slopes over {r['d4_ne']:.0f} event times",
-                  f"  a-path         slope {f(r['d4_a_slope'])}  se {f(r['d4_a_se'])}  p {f(r['d4_a_p'])}",
-                  f"  direct effect  slope {f(r['d4_nde_slope'])}  se {f(r['d4_nde_se'])}  p {f(r['d4_nde_p'])}",
+                  f"JOINT GROWTH: event-time slopes over {r['growth_ne']:.0f} event times",
+                  f"  a-path         slope {f(r['growth_a_slope'])}  se {f(r['growth_a_se'])}  p {f(r['growth_a_p'])}",
+                  f"  direct effect  slope {f(r['growth_nde_slope'])}  se {f(r['growth_nde_se'])}  p {f(r['growth_nde_p'])}",
                   ("  -> JOINT GROWTH (both p < 0.05); predicted b bias "
-                   + ("UPWARD" if r["d4_dir"] > 0 else "DOWNWARD") + ".") if r["d4_flag"] == 1 else
-                  "  -> no joint growth detected." if r["d4_flag"] == 0 else
-                  "  -> D4 test not computed."]
+                   + ("UPWARD" if r["growth_dir"] > 0 else "DOWNWARD") + ".") if r["growth_flag"] == 1 else
+                  "  -> no joint growth detected." if r["growth_flag"] == 0 else
+                  "  -> joint-growth test not computed."]
         if "clusters" in self.tests:
             L += [f"CLUSTERS: G {r['cl_G']:.0f}, with treated rows {r['cl_G_treated']:.0f}, "
                   f"units {r['cl_units']:.0f}, effective G {r['cl_G_eff']:.1f}"
@@ -107,10 +107,10 @@ def _patt(y, fes, Dp, rows, covars, cl, keep_singletons):
     return b, se
 
 
-def _d1(uY, uM, T, unit_codes, cl, urows):
-    out = {k: NAN for k in "d1_m_share d1_y_share d1_m_f d1_y_f d1_m_p d1_y_p d1_m_q d1_m_dfr "
-           "d1_corr d1_slope d1_nunits d1_G d1_m_t d1_y_t".split()}
-    out["d1_ref"] = 0
+def _trend_test(uY, uM, T, unit_codes, cl, urows):
+    out = {k: NAN for k in "trend_m_share trend_y_share trend_m_f trend_y_f trend_m_p trend_y_p trend_m_q trend_m_dfr "
+           "trend_corr trend_slope trend_nunits trend_G trend_m_t trend_y_t".split()}
+    out["trend_ref"] = 0
     u = unit_codes[urows]
     _, inv = np.unique(u, return_inverse=True)
     nu = inv.max() + 1
@@ -139,14 +139,14 @@ def _d1(uY, uM, T, unit_codes, cl, urows):
         TSS = float(dr @ dr)
         slopes[lv] = sl[tag]
         if TSS > 0 and q > 0:
-            out[f"d1_{lv}_share"] = ESS / TSS
+            out[f"trend_{lv}_share"] = ESS / TSS
             dfr = nur - 2 * q
             if dfr > 0 and TSS > ESS:
                 F = (ESS / q) / ((TSS - ESS) / dfr)
-                out[f"d1_{lv}_f"] = F
-                out[f"d1_{lv}_p"] = float(stats.f.sf(F, q, dfr))
+                out[f"trend_{lv}_f"] = F
+                out[f"trend_{lv}_p"] = float(stats.f.sf(F, q, dfr))
                 if lv == "m":
-                    out["d1_m_q"], out["d1_m_dfr"] = q, dfr
+                    out["trend_m_q"], out["trend_m_dfr"] = q, dfr
                 s2 = (TSS - ESS) / dfr
                 z = sse[tag] / s2 - 1
                 cg = _csum(ucl[tag], z)
@@ -155,16 +155,16 @@ def _d1(uY, uM, T, unit_codes, cl, urows):
                     V = G / (G - 1) * float(((cg - cg.mean()) ** 2).sum())
                     if V > 0:
                         tt = float(cg.sum()) / math.sqrt(V)
-                        out[f"d1_{lv}_t"] = tt
-                        out[f"d1_{lv}_p"] = float(stats.t.sf(tt, G - 1))
-                        out["d1_ref"] = 1
-                        out["d1_G"] = G
-    out["d1_nunits"] = int(tag.sum())
-    if out["d1_nunits"] > 2:
+                        out[f"trend_{lv}_t"] = tt
+                        out[f"trend_{lv}_p"] = float(stats.t.sf(tt, G - 1))
+                        out["trend_ref"] = 1
+                        out["trend_G"] = G
+    out["trend_nunits"] = int(tag.sum())
+    if out["trend_nunits"] > 2:
         sm, sy = slopes["m"], slopes["y"]
-        out["d1_corr"] = float(np.corrcoef(sm, sy)[0, 1])
+        out["trend_corr"] = float(np.corrcoef(sm, sy)[0, 1])
         smc = sm - sm.mean()
-        out["d1_slope"] = float(smc @ (sy - sy.mean()) / (smc @ smc))
+        out["trend_slope"] = float(smc @ (sy - sy.mean()) / (smc @ smc))
     return out
 
 
@@ -265,11 +265,11 @@ def med2s_diag(data: pd.DataFrame, outcome: str, mediator: str, absorb: list[str
         uM, iM = first_stage(M, fes, D, touse, CQm, keep_singletons=keep_singletons)
         est = touse & np.isfinite(uY) & np.isfinite(uM)
         trrows, urows = est & (D == 1), est & (D == 0)
-        R.update(_d1(uY, uM, T, unit_codes, cl, urows))
-        R["d1_flag"] = int(np.isfinite(R["d1_m_p"]) and R["d1_m_p"] < 0.05)
+        R.update(_trend_test(uY, uM, T, unit_codes, cl, urows))
+        R["trend_flag"] = int(np.isfinite(R["trend_m_p"]) and R["trend_m_p"] < 0.05)
         b_adj = med2s(sub0, outcome, mediator, absorb, treatment, adjust="placebo",
                       adjgap=adjgap, adjk=adjk, **mkw).r["b_dev"]
-        R.update(_d4_all(Y, M, uY, uM, D, T, fes, unit_codes, nunits, cl, touse, est, trrows,
+        R.update(_growth_test(Y, M, uY, uM, D, T, fes, unit_codes, nunits, cl, touse, est, trrows,
                          urows, b_adj, minsupp, CQ, CQm, Xs, adjgap, adjk, anticipation,
                          keep_singletons))
 
@@ -289,11 +289,11 @@ def med2s_diag(data: pd.DataFrame, outcome: str, mediator: str, absorb: list[str
     return Med2sDiag(r={k: float(v) for k, v in R.items()}, placebo=placebo, tests=tuple(tests))
 
 
-def _d4_all(Y, M, uY, uM, D, T, fes, unit_codes, nunits, cl, touse, est, trrows, urows, b_adj,
+def _growth_test(Y, M, uY, uM, D, T, fes, unit_codes, nunits, cl, touse, est, trrows, urows, b_adj,
             minsupp, CQ, CQm, Xs, adjgap, adjk, anticipation, keep_singletons):
-    out = {k: NAN for k in ("d4_ne d4_a_slope d4_nde_slope d4_a_growth d4_nde_growth d4_a_mean "
-                            "d4_nde_mean d4_a_se d4_a_z d4_a_p d4_nde_se d4_nde_z d4_nde_p d4_flag "
-                            "d4_dir d4_G d4_esdiff d4_nde_se_fixed d4_b_se d4_nde_bcov d4_bdiff").split()}
+    out = {k: NAN for k in ("growth_ne growth_a_slope growth_nde_slope growth_a_rate growth_nde_rate growth_a_mean "
+                            "growth_nde_mean growth_a_se growth_a_z growth_a_p growth_nde_se growth_nde_z growth_nde_p growth_flag "
+                            "growth_dir growth_G growth_esdiff growth_nde_se_fixed growth_b_se growth_nde_bcov growth_bdiff").split()}
     tix = _group_index(T, touse)
     aix = _unit_min(unit_codes, tix, touse & (D == 1), nunits)
     et = np.where(touse & np.isfinite(aix), tix - aix, np.nan)
@@ -309,21 +309,21 @@ def _d4_all(Y, M, uY, uM, D, T, fes, unit_codes, nunits, cl, touse, est, trrows,
         levs = np.unique(et[keep])
         a_e = np.array([uM[keep & (et == e)].mean() for e in levs])
         t_e = np.array([uY[keep & (et == e)].mean() for e in levs])
-        out["d4_ne"] = len(levs)
+        out["growth_ne"] = len(levs)
         etk[keep] = et[keep]
         if len(levs) >= 3:
             aa = a_e - uMbar0
             nde = (t_e - uYbar0) - b_adj * aa
-            out["d4_a_mean"], out["d4_nde_mean"] = aa.mean(), nde.mean()
-            out["d4_a_slope"], out["d4_nde_slope"] = _slope(levs, aa), _slope(levs, nde)
-            if abs(out["d4_a_mean"]) > 1e-8:
-                out["d4_a_growth"] = out["d4_a_slope"] / abs(out["d4_a_mean"])
-            if abs(out["d4_nde_mean"]) > 1e-8:
-                out["d4_nde_growth"] = out["d4_nde_slope"] / abs(out["d4_nde_mean"])
-    if not (np.isfinite(out["d4_ne"]) and out["d4_ne"] >= 3 and np.isfinite(b_adj)):
+            out["growth_a_mean"], out["growth_nde_mean"] = aa.mean(), nde.mean()
+            out["growth_a_slope"], out["growth_nde_slope"] = _slope(levs, aa), _slope(levs, nde)
+            if abs(out["growth_a_mean"]) > 1e-8:
+                out["growth_a_rate"] = out["growth_a_slope"] / abs(out["growth_a_mean"])
+            if abs(out["growth_nde_mean"]) > 1e-8:
+                out["growth_nde_rate"] = out["growth_nde_slope"] / abs(out["growth_nde_mean"])
+    if not (np.isfinite(out["growth_ne"]) and out["growth_ne"] >= 3 and np.isfinite(b_adj)):
         return out
 
-    # influence of the adjusted b on itself (_med2s_d4bpsi)
+    # influence of the adjusted b on itself (_med2s_bpsi)
     psib = np.zeros(len(Y))
     Dp = _pseudo(T, D, unit_codes, nunits, touse, adjgap + anticipation, adjk)
     pre = touse & (D == 0)
@@ -346,9 +346,9 @@ def _d4_all(Y, M, uY, uM, D, T, fes, unit_codes, nunits, cl, touse, est, trrows,
         z0 = pxy0 - b_rep * pxx0
         psib[trrows] = (z1 - z1.mean()) / (df1 * d)
         psib[plrows] = -(z0 - z0.mean()) / (df0 * d)
-    out["d4_bdiff"] = _reldif(b_rep, b_adj)
+    out["growth_bdiff"] = _reldif(b_rep, b_adj)
 
-    # event-study scores on the estimation rows (_med2s_d4es)
+    # event-study scores on the estimation rows (_med2s_growthes)
     estk = est.copy()
     uy, iy = first_stage(Y, fes, D, estk, CQ, screen_ident=False, keep_singletons=True, return_design=True)
     um, im = first_stage(M, fes, D, estk, CQm, screen_ident=False, keep_singletons=True, return_design=True)
@@ -376,14 +376,14 @@ def _d4_all(Y, M, uY, uM, D, T, fes, unit_codes, nunits, cl, touse, est, trrows,
     gnf = (AY - b_adj * AM) @ bw
     ga = AM @ bw
     gn = gnf - sa * pb
-    out.update(d4_a_se=math.sqrt(ga @ ga), d4_nde_se=math.sqrt(gn @ gn), d4_G=len(pb),
-               d4_nde_se_fixed=math.sqrt(gnf @ gnf), d4_b_se=math.sqrt(pb @ pb),
-               d4_nde_bcov=float(gnf @ pb))
-    if out["d4_a_se"] > 0 and out["d4_nde_se"] > 0:
-        out["d4_a_z"], out["d4_nde_z"] = sa / out["d4_a_se"], sn / out["d4_nde_se"]
-        out["d4_a_p"] = 2 * stats.norm.sf(abs(out["d4_a_z"]))
-        out["d4_nde_p"] = 2 * stats.norm.sf(abs(out["d4_nde_z"]))
-        out["d4_flag"] = int(out["d4_a_p"] < 0.05 and out["d4_nde_p"] < 0.05)
-        out["d4_dir"] = float(np.sign(sa * sn))
-    out["d4_esdiff"] = max(_reldif(sa, out["d4_a_slope"]), _reldif(sn, out["d4_nde_slope"]))
+    out.update(growth_a_se=math.sqrt(ga @ ga), growth_nde_se=math.sqrt(gn @ gn), growth_G=len(pb),
+               growth_nde_se_fixed=math.sqrt(gnf @ gnf), growth_b_se=math.sqrt(pb @ pb),
+               growth_nde_bcov=float(gnf @ pb))
+    if out["growth_a_se"] > 0 and out["growth_nde_se"] > 0:
+        out["growth_a_z"], out["growth_nde_z"] = sa / out["growth_a_se"], sn / out["growth_nde_se"]
+        out["growth_a_p"] = 2 * stats.norm.sf(abs(out["growth_a_z"]))
+        out["growth_nde_p"] = 2 * stats.norm.sf(abs(out["growth_nde_z"]))
+        out["growth_flag"] = int(out["growth_a_p"] < 0.05 and out["growth_nde_p"] < 0.05)
+        out["growth_dir"] = float(np.sign(sa * sn))
+    out["growth_esdiff"] = max(_reldif(sa, out["growth_a_slope"]), _reldif(sn, out["growth_nde_slope"]))
     return out
