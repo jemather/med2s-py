@@ -2,6 +2,9 @@
 
 Every returned quantity keeps the Stata r() name, so results can be compared
 one-to-one with the Stata package.
+
+1.1.0: weights= (a column, constant within unit), as Stata med2s 1.1.0's
+[pweight]/[aweight]; unweighted arithmetic unchanged.
 """
 from __future__ import annotations
 
@@ -28,6 +31,7 @@ class Med2sResult:
     adjust: str = "placebo"
     version: str = "dev"
     warnings: list = field(default_factory=list)
+    weights: str | None = None
 
     def __getitem__(self, k):
         return self.r[k]
@@ -49,8 +53,10 @@ class Med2sResult:
         r = self.r
         f = lambda v: "         ." if v is None or not np.isfinite(v) else f"{v:10.4f}"
         lines = ["-" * 72, "med2s: mediation in staggered-adoption DiD (two-stage first stage)",
-                 f"  N = {r['N']:.0f}, treated rows {r['ntreat']:.0f}, adjust({self.adjust})",
-                 "-" * 72,
+                 f"  N = {r['N']:.0f}, treated rows {r['ntreat']:.0f}, adjust({self.adjust})"]
+        if self.weights:
+            lines.append(f"  weights: {self.weights} (constant within unit)")
+        lines += ["-" * 72,
                  f"  Total            {f(r['total'])}",
                  f"  NIE (indirect)   {f(r['dev_nie'])}",
                  f"  NDE (direct)     {f(r['dev_nde'])}",
@@ -95,28 +101,47 @@ def _unit_count(unit_codes, mask, nunits):
     return np.bincount(unit_codes[mask], minlength=nunits)[unit_codes]
 
 
-def _demean_within(unit_codes, rows, *cols):
-    """Subtract unit means over `rows` (FWL for absorb(unit))."""
+def _demean_within(unit_codes, rows, *cols, w=None):
+    """Subtract unit means over `rows` (FWL for absorb(unit)).
+
+    w: optional full-length weights; the unit means are then weighted means
+    (areg [aw]). Unweighted arithmetic is unchanged from 1.0.0.
+    """
     u = unit_codes[rows]
     _, inv = np.unique(u, return_inverse=True)
-    cnt = np.bincount(inv)
+    if w is None:
+        cnt = np.bincount(inv)
+        mean = lambda v: np.bincount(inv, weights=v) / cnt
+    else:
+        wr = w[rows]
+        cnt = np.bincount(inv, weights=wr)
+        mean = lambda v: np.bincount(inv, weights=wr * v) / cnt
     out = []
     for c in cols:
         v = c[rows]
         if v.ndim == 1:
-            out.append(v - (np.bincount(inv, weights=v) / cnt)[inv])
+            out.append(v - mean(v)[inv])
         else:
-            means = np.column_stack([np.bincount(inv, weights=v[:, j]) / cnt for j in range(v.shape[1])])
+            means = np.column_stack([mean(v[:, j]) for j in range(v.shape[1])])
             out.append(v - means[inv])
     return out, len(cnt)
 
 
-def _resid_on(y, X):
-    """OLS residual of y on X (no constant added)."""
+def _resid_on(y, X, w=None):
+    """OLS (WLS if w is given) residual of y on X (no constant added)."""
     if X is None or X.shape[1] == 0:
         return y
-    beta, *_ = np.linalg.lstsq(X, y, rcond=None)
+    if w is None:
+        beta, *_ = np.linalg.lstsq(X, y, rcond=None)
+    else:
+        sw = np.sqrt(w)
+        beta, *_ = np.linalg.lstsq(X * sw[:, None], y * sw, rcond=None)
     return y - X @ beta
+
+
+def _wmean(v, w=None):
+    """Mean, or weighted mean (summarize [aw])."""
+    return float(v.mean()) if w is None else float(np.sum(w * v) / np.sum(w))
 
 
 def _cluster_sums(cl, s):
@@ -126,22 +151,33 @@ def _cluster_sums(cl, s):
     return np.column_stack([np.bincount(inv, weights=s[:, j]) for j in range(s.shape[1])])
 
 
-def _ols(y, X, cl=None, absorbed=0):
+def _ols(y, X, cl=None, absorbed=0, w=None):
     """Stata reg/areg coefficient vector and SEs.
 
     X includes any constant. `absorbed` = number of absorbed levels (areg),
     whose df Stata counts in N - K. Cluster: V = G/(G-1) (N-1)/(N-K) sandwich;
-    OLS: s^2 (X'X)^-1 with s^2 = RSS/(N-K).
+    OLS: s^2 (X'X)^-1 with s^2 = RSS/(N-K). w: aweights, normalized to sum
+    to N as Stata does (X'WX, weighted RSS, scores w x e).
     """
     n, k = X.shape
-    XtX_inv = np.linalg.pinv(X.T @ X)
-    beta = XtX_inv @ (X.T @ y)
-    e = y - X @ beta
+    if w is None:
+        XtX_inv = np.linalg.pinv(X.T @ X)
+        beta = XtX_inv @ (X.T @ y)
+        e = y - X @ beta
+        we = e
+        rss = e @ e
+    else:
+        wn = w * (n / np.sum(w))
+        XtX_inv = np.linalg.pinv(X.T @ (X * wn[:, None]))
+        beta = XtX_inv @ (X.T @ (wn * y))
+        e = y - X @ beta
+        we = wn * e
+        rss = e @ we
     K = k + absorbed
     if cl is None:
-        V = XtX_inv * (e @ e) / (n - K)
+        V = XtX_inv * rss / (n - K)
     else:
-        S = _cluster_sums(cl, X * e[:, None])
+        S = _cluster_sums(cl, X * we[:, None])
         G = S.shape[0]
         V = XtX_inv @ (S.T @ S) @ XtX_inv * (G / (G - 1)) * ((n - 1) / (n - K))
     return beta, np.sqrt(np.maximum(np.diag(V), 0))
@@ -157,53 +193,78 @@ def _isnum(x):
 
 # ---------------------------------------------------------------- moments
 
-def _pmom(uy, um, unit_codes, rows, x=None, cl=None, nose=False):
-    """_med2s_pmom: partialled moments, within spec. Returns dict + rm (full length)."""
+def _pmom(uy, um, unit_codes, rows, x=None, cl=None, nose=False, w=None):
+    """_med2s_pmom: partialled moments, within spec. Returns dict + rm (full length).
+
+    w (1.1.0): weighted unit means and sums; df = sum(w) - sum over units of
+    the unit's mean weight - nx * mean(w), which is n - q unweighted.
+    """
     n = int(rows.sum())
     nx = 0 if x is None else x.shape[1]
     rm_full = np.full(len(uy), np.nan)
-    res = dict(slope=NAN, cov=NAN, var=NAN, se=NAN, n=n, q=NAN)
+    res = dict(slope=NAN, cov=NAN, var=NAN, se=NAN, n=n, q=NAN, df=NAN)
     if n == 0:
         res["q"] = nx
         return res, rm_full
+    wr = None if w is None else w[rows]
     if x is None:
-        (ry, rm), nunits = _demean_within(unit_codes, rows, uy, um)
+        (ry, rm), nunits = _demean_within(unit_codes, rows, uy, um, w=w)
     else:
-        (ry, rm, xd), nunits = _demean_within(unit_codes, rows, uy, um, x)
-        ry = _resid_on(ry, xd)
-        rm = _resid_on(rm, xd)
+        (ry, rm, xd), nunits = _demean_within(unit_codes, rows, uy, um, x, w=w)
+        ry = _resid_on(ry, xd, wr)
+        rm = _resid_on(rm, xd, wr)
     q = nunits + nx
     res["q"] = q
     rm_full[rows] = rm
-    sxy = float(ry @ rm)
-    sxx = float(rm @ rm)
     dfr = n - q
-    if dfr > 0 and sxx > 0:
+    if wr is None:
+        sxy = float(ry @ rm)
+        sxx = float(rm @ rm)
+        dfw = dfr
+    else:
+        sxy = float(np.sum(wr * ry * rm))
+        sxx = float(np.sum(wr * rm * rm))
+        W = float(np.sum(wr))
+        _, inv = np.unique(unit_codes[rows], return_inverse=True)
+        unit_w = np.bincount(inv, weights=wr) / np.bincount(inv)
+        dfw = W - float(unit_w.sum()) - nx * W / n
+    res["df"] = dfw
+    if dfr > 0 and dfw > 0 and sxx > 0:
         res["slope"] = sxy / sxx
-        res["cov"] = sxy / dfr
-        res["var"] = sxx / dfr
+        res["cov"] = sxy / dfw
+        res["var"] = sxx / dfw
         if not nose:
             e = ry - res["slope"] * rm
+            wn = np.ones(n) if wr is None else wr * (n / np.sum(wr))
+            sxxn = float(np.sum(wn * rm * rm))
             if cl is None:
-                res["se"] = math.sqrt((e @ e) / (n - 1) / sxx) if n > 1 else NAN
+                res["se"] = math.sqrt(float(np.sum(wn * e * e)) / (n - 1) / sxxn) if n > 1 else NAN
             else:
-                g = _cluster_sums(cl[rows], rm * e)
+                g = _cluster_sums(cl[rows], wn * rm * e)
                 G = len(g)
                 if G > 1:
-                    res["se"] = math.sqrt((g @ g) / sxx ** 2 * G / (G - 1))
+                    res["se"] = math.sqrt((g @ g) / sxxn ** 2 * G / (G - 1))
     return res, rm_full
 
 
-def _sigse(rm1, rm0, rows1, rows0, df1, df0, clv):
-    """_med2s_sigse: cluster-robust SE of d = v1 - v0."""
+def _sigse(rm1, rm0, rows1, rows0, df1, df0, clv, w=None):
+    """_med2s_sigse: cluster-robust SE of d = v1 - v0 (weighted influence if w)."""
     out = dict(se=NAN, G=NAN, d=NAN)
     e1 = rm1[rows1] ** 2
     e0 = rm0[rows0] ** 2
     n1, n0 = len(e1), len(e0)
     if not (n1 > 0 and n0 > 0 and df1 > 0 and df0 > 0 and np.isfinite(df1) and np.isfinite(df0)):
         return out
-    out["d"] = e1.sum() / df1 - e0.sum() / df0
-    z = np.concatenate([(e1 - e1.mean()) / df1, -(e0 - e0.mean()) / df0])
+    w1 = np.ones(n1) if w is None else w[rows1]
+    w0 = np.ones(n0) if w is None else w[rows0]
+    if w is None:
+        out["d"] = e1.sum() / df1 - e0.sum() / df0
+        z = np.concatenate([(e1 - e1.mean()) / df1, -(e0 - e0.mean()) / df0])
+    else:
+        s1, s0 = float(np.sum(w1 * e1)), float(np.sum(w0 * e0))
+        out["d"] = s1 / df1 - s0 / df0
+        m1, m0 = s1 / w1.sum(), s0 / w0.sum()
+        z = np.concatenate([w1 * (e1 - m1) / df1, -w0 * (e0 - m0) / df0])
     c = np.concatenate([clv[rows1], clv[rows0]])
     zg = _cluster_sums(c, z)
     G = len(zg)
@@ -211,6 +272,28 @@ def _sigse(rm1, rm0, rows1, rows0, df1, df0, clv):
     if G > 1:
         out["se"] = math.sqrt(G / (G - 1) * float(zg @ zg))
     return out
+
+
+def _check_weights(Wt, touse, unit_codes, nunits, unitvar):
+    """The weight rules (Stata _med2s_wcheck): missing weight leaves the sample;
+    negative is an error; weights must be constant within unit; weight 0 leaves
+    the sample. Returns the new touse."""
+    touse = touse & np.isfinite(Wt)
+    if np.any(touse & (Wt < 0)):
+        raise Med2sError("weights must be nonnegative")
+    lo = np.full(nunits, np.inf)
+    hi = np.full(nunits, -np.inf)
+    np.minimum.at(lo, unit_codes[touse], Wt[touse])
+    np.maximum.at(hi, unit_codes[touse], Wt[touse])
+    nvary = int(np.sum(touse & (lo[unit_codes] != hi[unit_codes])))
+    if nvary:
+        raise Med2sError(f"weights must be constant within each unit ({unitvar}): {nvary} row(s) "
+                         "belong to units whose weight varies. Use a fixed weight per unit, such as "
+                         "its pre-period or base-year value.")
+    touse = touse & (Wt > 0)
+    if not touse.any():
+        raise Med2sError("no observations with positive weight")
+    return touse
 
 
 # ---------------------------------------------------------------- main
@@ -221,12 +304,17 @@ def med2s(data: pd.DataFrame, outcome: str, mediator: str, absorb: list[str], tr
           adjust: str = "placebo", version: str = "dev", adjgap: int = 1, adjk: int = 3,
           anticipation: int = 0, sigcrit: float | str | None = 1.645, minsignal: float = 0.0,
           lean: bool = False, keep_singletons: bool = False,
-          screen_ident: bool = True) -> Med2sResult:
+          screen_ident: bool = True, weights: str | None = None) -> Med2sResult:
     """Natural indirect and direct effects in staggered-adoption DiD.
 
     Mirrors Stata's ``med2s`` (same options, same defaults, same r() names).
     `absorb` lists the first-stage fixed effects; the first is the unit and the
     second the period unless `unitvar` / `timevar` are given.
+
+    `weights` names a column of nonnegative weights, constant within each unit
+    (Stata's [pweight] or [aweight], which give the same results). Total, a,
+    NIE and NDE become weighted averages over treated rows; units with weight
+    0 are left out.
     """
     adjust = adjust.lower()
     version = version.lower()
@@ -280,6 +368,12 @@ def med2s(data: pd.DataFrame, outcome: str, mediator: str, absorb: list[str], tr
     unit_codes = pd.factorize(pd.Series(U).where(np.isfinite(U), np.nan))[0]
     unit_codes = np.where(unit_codes < 0, 0, unit_codes)
     nunits = unit_codes.max() + 1
+
+    # weights (1.1.0): nonnegative, constant within unit; weight-0 units out
+    Wt = None
+    if weights is not None:
+        Wt = num(weights)
+        touse = _check_weights(Wt, touse, unit_codes, nunits, unitvar)
     CQ = np.column_stack([num(c) for c in covars]) if covars else None
     CQm = np.column_stack([num(c) for c in covarsm]) if covarsm else None
 
@@ -296,7 +390,7 @@ def med2s(data: pd.DataFrame, outcome: str, mediator: str, absorb: list[str], tr
         touse &= ~drop
 
     # first stages (support, singleton and identification screens)
-    fs_kw = dict(screen_ident=screen_ident, keep_singletons=keep_singletons)
+    fs_kw = dict(screen_ident=screen_ident, keep_singletons=keep_singletons, w=Wt)
     uY, iY = first_stage(Y, fe_arrs, D, touse, CQ, **fs_kw)
     uM, iM = first_stage(M, fe_arrs, D, touse, CQm, **fs_kw)
     for nm, info in (("outcome", iY), ("mediator", iM)):
@@ -314,31 +408,45 @@ def med2s(data: pd.DataFrame, outcome: str, mediator: str, absorb: list[str], tr
     ntreat = int(tr.sum())
     if ntreat == 0:
         raise Med2sError("no treated rows in the estimation sample")
-    TOT = float(uY[tr].mean())
-    VTOT = float(uY[tr].var(ddof=1)) / ntreat if ntreat > 1 else NAN
+    wtr = None if Wt is None else Wt[tr]
+    wct = None if Wt is None else Wt[ctl]
+    if Wt is None:
+        TOT = float(uY[tr].mean())
+        VTOT = float(uY[tr].var(ddof=1)) / ntreat if ntreat > 1 else NAN
+    else:
+        SW = float(wtr.sum())
+        TOT = float(np.sum(wtr * uY[tr])) / SW
+        VTOT = (float(np.sum((wtr * (uY[tr] - TOT)) ** 2)) / SW ** 2 * ntreat / (ntreat - 1)
+                if ntreat > 1 else NAN)
     if Xs is None:
-        a = float(uM[tr].mean() - uM[ctl].mean())
-        araw = float(M[tr].mean() - M[ctl].mean())
+        a = _wmean(uM[tr], wtr) - _wmean(uM[ctl], wct)
+        araw = _wmean(M[tr], wtr) - _wmean(M[ctl], wct)
     else:
         Z = np.column_stack([D[est], Xs[est], np.ones(Nest)])
-        a = float(np.linalg.lstsq(Z, uM[est], rcond=None)[0][0])
-        araw = float(np.linalg.lstsq(Z, M[est], rcond=None)[0][0])
+        we = None if Wt is None else Wt[est]
+        if we is None:
+            a = float(np.linalg.lstsq(Z, uM[est], rcond=None)[0][0])
+            araw = float(np.linalg.lstsq(Z, M[est], rcond=None)[0][0])
+        else:
+            sw = np.sqrt(we)
+            a = float(np.linalg.lstsq(Z * sw[:, None], uM[est] * sw, rcond=None)[0][0])
+            araw = float(np.linalg.lstsq(Z * sw[:, None], M[est] * sw, rcond=None)[0][0])
     clv_tr = cl_codes[tr] if cluster is not None else None
     # within (areg absorb(unit)) slope of uY on uM (+x) among treated rows
     if Xs is None:
-        (ry, rmv), nu_tr = _demean_within(unit_codes, tr, uY, uM)
+        (ry, rmv), nu_tr = _demean_within(unit_codes, tr, uY, uM, w=Wt)
         Xw = rmv[:, None]
     else:
-        (ry, rmv, xd), nu_tr = _demean_within(unit_codes, tr, uY, uM, Xs)
+        (ry, rmv, xd), nu_tr = _demean_within(unit_codes, tr, uY, uM, Xs, w=Wt)
         Xw = np.column_stack([rmv, xd])
     # areg: K = regressors + constant + (levels - 1)
-    bw, sew = _ols(ry, Xw, clv_tr, absorbed=nu_tr)
+    bw, sew = _ols(ry, Xw, clv_tr, absorbed=nu_tr, w=wtr)
     bdev = float(bw[0])
     bdevse = NAN if lean else float(sew[0])
     blev = blevse = NAN
     if version != "dev":
         Zl = np.column_stack([M[tr]] + ([Xs[tr]] if Xs is not None else []) + [np.ones(ntreat)])
-        bl, sel = _ols(uY[tr], Zl, clv_tr)
+        bl, sel = _ols(uY[tr], Zl, clv_tr, w=wtr)
         blev = float(bl[0])
         blevse = NAN if lean else float(sel[0])
     NIEd, NIEl = a * bdev, a * blev
@@ -384,10 +492,10 @@ def med2s(data: pd.DataFrame, outcome: str, mediator: str, absorb: list[str], tr
         estp = pre & np.isfinite(uYp) & np.isfinite(uMp)
         plrows = estp & (Dp == 1)
         cl_all = cl_codes if cluster is not None else None
-        m1, rm1 = _pmom(uY, uM, unit_codes, tr, Xs, None, nose=lean)
-        m0, rm0 = _pmom(uYp, uMp, unit_codes, plrows, Xs, cl_all, nose=lean)
-        Tc, Tv, Tdf = m1["cov"], m1["var"], m1["n"] - m1["q"]
-        Pc, Pv, Pdf = m0["cov"], m0["var"], m0["n"] - m0["q"]
+        m1, rm1 = _pmom(uY, uM, unit_codes, tr, Xs, None, nose=lean, w=Wt)
+        m0, rm0 = _pmom(uYp, uMp, unit_codes, plrows, Xs, cl_all, nose=lean, w=Wt)
+        Tc, Tv, Tdf = m1["cov"], m1["var"], m1["df"]
+        Pc, Pv, Pdf = m0["cov"], m0["var"], m0["df"]
         R.update(mom_c1=Tc, mom_v1=Tv, mom_c0=Pc, mom_v0=Pv, b_pl=m0["slope"], b_pl_se=m0["se"])
         b_adj = NAN
         if _isnum(Tv) and _isnum(Pv) and Tv > 0:
@@ -396,18 +504,20 @@ def med2s(data: pd.DataFrame, outcome: str, mediator: str, absorb: list[str], tr
                 b_adj = (Tc - Pc) / (Tv - Pv)
         R["pl_n"] = int(plrows.sum())
         if not lean:
-            R["pl_total"] = float(uYp[plrows].mean())
-            R["pl_a"] = float(uMp[plrows].mean() - uMp[estp & (Dp == 0)].mean())
+            wv = (lambda rows: None) if Wt is None else (lambda rows: Wt[rows])
+            pl0 = estp & (Dp == 0)
+            R["pl_total"] = _wmean(uYp[plrows], wv(plrows))
+            R["pl_a"] = _wmean(uMp[plrows], wv(plrows)) - _wmean(uMp[pl0], wv(pl0))
             npreR = _unit_count(unit_codes, est & (D == 0), nunits)
-            npreP = _unit_count(unit_codes, estp & (Dp == 0), nunits)
-            R["real_adopt_idx"] = float(aix[tr].mean())
-            R["pl_adopt_idx"] = float(aix[plrows].mean())
-            R["real_npre"] = float(npreR[tr].mean())
-            R["pl_npre"] = float(npreP[plrows].mean())
+            npreP = _unit_count(unit_codes, pl0, nunits)
+            R["real_adopt_idx"] = _wmean(aix[tr], wv(tr))
+            R["pl_adopt_idx"] = _wmean(aix[plrows], wv(plrows))
+            R["real_npre"] = _wmean(npreR[tr], wv(tr))
+            R["pl_npre"] = _wmean(npreP[plrows], wv(plrows))
         if _isnum(Tv) and _isnum(Pv):
             R["sig_d"] = Tv - Pv
             clv = cl_codes if cluster is not None else unit_codes
-            s = _sigse(rm1, rm0, tr, plrows, Tdf, Pdf, clv)
+            s = _sigse(rm1, rm0, tr, plrows, Tdf, Pdf, clv, w=Wt)
             R["sig_se"], R["sig_G"] = s["se"], s["G"]
             if _isnum(s["se"]) and s["se"] > 0:
                 R["sig_t"] = R["sig_d"] / s["se"]
@@ -429,4 +539,4 @@ def med2s(data: pd.DataFrame, outcome: str, mediator: str, absorb: list[str], tr
              sing_lost=max(iY["n_single_tr"], iM["n_single_tr"]),
              pl_sing_n=pl_sing_n, pl_sing_lost=pl_sing_lost)
     R = {k: (float(v) if v is not None else NAN) for k, v in R.items()}
-    return Med2sResult(r=R, adjust=adjust, version=version, warnings=warnings)
+    return Med2sResult(r=R, adjust=adjust, version=version, warnings=warnings, weights=weights)

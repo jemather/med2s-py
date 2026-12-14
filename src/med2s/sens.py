@@ -27,7 +27,8 @@ DEFAULT_SHARE = (0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1)
 def _load(draws):
     """(draws table, metadata) from a Med2sCI, a DataFrame or a CSV path."""
     if isinstance(draws, Med2sCI):
-        return draws.to_draws(), {"level": draws.level, "mediator": draws.mediator, "adjust": draws.point.adjust}
+        return draws.to_draws(), {"level": draws.level, "mediator": draws.mediator,
+                                  "adjust": draws.point.adjust, "weights": draws.point.weights}
     if isinstance(draws, pd.DataFrame):
         df = draws
     else:
@@ -37,7 +38,7 @@ def _load(draws):
         exact = {} if int(pd.__version__.split(".")[0]) >= 3 else {"float_precision": "round_trip"}
         df = pd.read_csv(draws, **exact)
     meta = dict(df.attrs)
-    for k in ("level", "mediator", "adjust"):
+    for k in ("level", "mediator", "adjust", "weights"):
         if f"meta_{k}" in df.columns:
             v = df[f"meta_{k}"].iloc[0]
             meta[k] = float(v) if k == "level" else str(v)
@@ -56,6 +57,7 @@ class Med2sSens:
     table: pd.DataFrame          # share pi b_S nie nie_lo nie_hi nde nde_lo nde_hi nvalid ci_has0
     breakdown: pd.DataFrame | None
     r: dict
+    weights: str | None = None
 
     @property
     def breakdown_share(self):
@@ -65,6 +67,8 @@ class Med2sSens:
         L = ["-" * 92, "med2s_sens: sensitivity to treatment-induced M-Y confounding",
              f"  point estimate: a {self.r['a_pe']:.4f}  b_adj {self.r['b_pe']:.4f}  NIE {self.r['nie_pe']:.4f}"
              f"  total {self.r['total_pe']:.4f}  signal {self.r['sshare_pe']:.3f}"]
+        if self.weights:
+            L.append(f"  weights: {self.weights}")
         if self.r["lowsignal"] == 1:
             L.append("  NOT IDENTIFIED: the low-signal flag fired at the point estimate; grid for reference only.")
         L += ["-" * 92, self.table.to_string(index=False, float_format=lambda v: f"{v:.4f}")]
@@ -166,7 +170,7 @@ def med2s_sens(draws, share=DEFAULT_SHARE, pi=(0,), level: float | None = None,
             bds.append((p, bd, nonmono))
         BD = pd.DataFrame(bds, columns=["pi", "share", "nonmonotone"])
         r["breakdown_share"] = float(BD.share.iloc[0])
-    return Med2sSens(table=SM, breakdown=BD, r=r)
+    return Med2sSens(table=SM, breakdown=BD, r=r, weights=meta.get("weights") or None)
 
 
 def med2s_report(draws_list, labels=None, pi: float = 0.0, level: float | None = None,

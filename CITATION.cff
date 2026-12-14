@@ -6,7 +6,7 @@ authors:
   - family-names: Matherly
     given-names: Ted
     affiliation: University of Oklahoma
-version: 1.0.0
+version: 1.1.0
 license: MIT
 repository-code: "https://github.com/jemather/med2s-py"
 url: "https://jemather.github.io/med2s/"

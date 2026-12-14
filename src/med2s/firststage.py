@@ -10,6 +10,11 @@ converges to the minimum-norm solution. Fixed-effect levels with no untreated
 support are screened out first, then singleton levels among untreated rows
 (to a fixed point, reghdfe convention; keep_singletons=True keeps them), then
 rows whose counterfactual is not identified, as in Stata 1.0.0.
+
+1.1.0: optional weights `w` (one per row): the untreated rows are fitted by
+weighted least squares, X0'W X0 b = X0'W y, as med2s.mata 1.1.0. The
+identification screen stays unweighted, as in Stata (positive weights do not
+change the row space).
 """
 from __future__ import annotations
 
@@ -24,8 +29,8 @@ class Design:
     """Sparse first-stage design on the screened sample."""
 
     X: sp.csr_matrix          # all rows x (covariates + supported FE levels)
-    w0: np.ndarray            # 1 on untreated rows, 0 on treated
-    dprec: np.ndarray         # Jacobi preconditioner diag(X0'X0)
+    w0: np.ndarray            # weight on untreated rows (1 if unweighted), 0 on treated
+    dprec: np.ndarray         # Jacobi preconditioner diag(X0'W X0)
 
     def m0v(self, v: np.ndarray) -> np.ndarray:
         return self.X.T @ (self.w0[:, None] * (self.X @ v)) if v.ndim == 2 \
@@ -76,10 +81,12 @@ def peel_singletons(fes: list[np.ndarray], treat: np.ndarray, keep: np.ndarray) 
 
 
 def build_design(fes: list[np.ndarray], treat: np.ndarray,
-                 covars: np.ndarray | None = None) -> Design:
+                 covars: np.ndarray | None = None, w: np.ndarray | None = None) -> Design:
     """Design on rows that already passed the support screen."""
     n = len(treat)
     w0 = (treat == 0).astype(float)
+    if w is not None:
+        w0 = w * w0
     blocks = []
     if covars is not None and covars.shape[1] > 0:
         blocks.append(sp.csr_matrix(covars.astype(float)))
@@ -151,13 +158,20 @@ def unidentified_rows(des: Design, treat: np.ndarray, tol: float = 1e-12,
 def first_stage(y: np.ndarray, fes: list[np.ndarray], treat: np.ndarray,
                 keep: np.ndarray, covars: np.ndarray | None = None,
                 tol: float = 1e-12, maxiter: int = 2000, screen_ident: bool = True,
-                keep_singletons: bool = False, return_design: bool = False):
+                keep_singletons: bool = False, return_design: bool = False,
+                w: np.ndarray | None = None):
     """Residual of y on every kept row (NaN elsewhere).
 
-    keep: rows eligible (non-missing etc.). Returns (resid, info) where info
-    holds the counts dropped by each screen and the solver's max residual.
+    keep: rows eligible (non-missing etc.). w: optional row weights (weighted
+    least squares on the untreated rows; rows with w == 0 are left out).
+    Returns (resid, info) where info holds the counts dropped by each screen
+    and the solver's max residual.
     """
     keep = keep & np.isfinite(y)
+    if w is not None:
+        if np.any(keep & np.isfinite(w) & (w < 0)):
+            raise ValueError("first stage: weights must be nonnegative")
+        keep &= np.isfinite(w) & (w > 0)
     if covars is not None:
         keep &= np.all(np.isfinite(covars), axis=1)
     if not keep.any():
@@ -191,6 +205,8 @@ def first_stage(y: np.ndarray, fes: list[np.ndarray], treat: np.ndarray,
             ck = covars[idx] if covars is not None else None
             des = build_design(fk, tk, ck)
 
+    if w is not None:
+        des = build_design(fk, tk, ck, w[idx])
     yk = y[idx]
     beta, relres = pcg(des, des.X.T @ (des.w0 * yk), tol=tol, maxiter=maxiter)
     u = np.full(len(y), np.nan)
@@ -200,19 +216,26 @@ def first_stage(y: np.ndarray, fes: list[np.ndarray], treat: np.ndarray,
     if return_design:
         # for the first-stage-corrected SEs (med2s_diag): the design on the
         # kept rows, their row indices, and the stage-1 residual on them
-        info.update(design=des, idx=idx, u_k=yk - des.X @ beta, treat_k=tk)
+        info.update(design=des, idx=idx, u_k=yk - des.X @ beta, treat_k=tk,
+                    w_k=None if w is None else w[idx])
     return u, info
 
 
 def hdfe_scores(des: Design, X2: np.ndarray, u2: np.ndarray, first_u: np.ndarray,
-                tol: float = 1e-12, maxiter: int = 2000) -> np.ndarray:
+                tol: float = 1e-12, maxiter: int = 2000, w: np.ndarray | None = None) -> np.ndarray:
     """Row-level Gardner/Butts first-stage-corrected scores (_med2s_hdfe_S).
 
-    B solves (X0'X0) B = X'X2 column by column; Z = X B;
-    S = X2 * u2 - Z * first_u, with first_u the stage-1 residual on untreated
-    rows (0 on treated rows). Cluster sums of S give the meat of the VCV.
+    B solves (X0'W X0) B = X'W X2 column by column; Z = X B;
+    S = X2 * (w u2) - Z * (w first_u), with first_u the stage-1 residual on
+    untreated rows (0 on treated rows); w = 1 unweighted (des must then be
+    the matching weighted design). Cluster sums of S give the meat of the VCV.
     """
-    C = np.asarray(des.X.T @ X2)
+    if w is None:
+        C = np.asarray(des.X.T @ X2)
+    else:
+        C = np.asarray(des.X.T @ (X2 * w[:, None]))
     B = np.column_stack([pcg(des, C[:, j], tol=tol, maxiter=maxiter)[0] for j in range(C.shape[1])])
     Z = des.X @ B
-    return X2 * u2[:, None] - Z * first_u[:, None]
+    if w is None:
+        return X2 * u2[:, None] - Z * first_u[:, None]
+    return X2 * (w * u2)[:, None] - Z * (w * first_u)[:, None]

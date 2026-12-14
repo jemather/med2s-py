@@ -1,7 +1,13 @@
 """med2s_diag: anticipation check, placebo grid, unit-trend and joint-growth tests, clusters.
 
-A port of the Stata package's med2s_diag.ado (1.0.0) and the Mata behind it
+A port of the Stata package's med2s_diag.ado (1.1.0) and the Mata behind it
 (_med2s_att, _med2s_growthes). Every returned scalar keeps its Stata r() name.
+
+1.1.0: weights= (constant within unit), as Stata: did2s-weighted anticipation
+ATTs and corrected SEs; the placebo grid re-runs med2s with the weights; the
+unit-trend statistic still counts each unit once (its beta and correlation
+are weighted); joint-growth profiles, scores and b's influence are weighted;
+effective G uses weight shares.
 """
 from __future__ import annotations
 
@@ -12,7 +18,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from .estimate import Med2sError, _group_index, _unit_min, _pmom, med2s
+from .estimate import Med2sError, _check_weights, _group_index, _unit_min, _pmom, med2s
 from .firststage import first_stage, hdfe_scores
 
 NAN = float("nan")
@@ -92,22 +98,27 @@ def _pseudo(T, D, unit_codes, nunits, touse, gap, k):
     return Dp
 
 
-def _patt(y, fes, Dp, rows, covars, cl, keep_singletons):
-    """_med2s_patt: placebo ATT = mean first-stage residual over pseudo-treated
-    rows, with the did2s first-stage-corrected cluster SE."""
+def _patt(y, fes, Dp, rows, covars, cl, keep_singletons, w=None):
+    """_med2s_patt: placebo ATT = (weighted) mean first-stage residual over
+    pseudo-treated rows, with the did2s first-stage-corrected cluster SE."""
     u, info = first_stage(y, fes, Dp, rows, covars, keep_singletons=keep_singletons,
-                          return_design=True)
-    des, idx, uk, tk = info["design"], info["idx"], info["u_k"], info["treat_k"]
+                          return_design=True, w=w)
+    des, idx, uk, tk, wk = info["design"], info["idx"], info["u_k"], info["treat_k"], info["w_k"]
     Dk = tk.astype(float)
-    b = float(Dk @ uk / (Dk @ Dk))
+    if wk is None:
+        b = float(Dk @ uk / (Dk @ Dk))
+        den = float(Dk @ Dk)
+    else:
+        den = float(Dk @ (wk * Dk))
+        b = float(Dk @ (wk * uk)) / den
     u2 = uk - b * Dk
-    S = hdfe_scores(des, Dk[:, None], u2, uk * (1 - Dk))
+    S = hdfe_scores(des, Dk[:, None], u2, uk * (1 - Dk), w=wk)
     A = _csum(cl[idx], S[:, 0])
-    se = math.sqrt(float(A @ A)) / float(Dk @ Dk)
+    se = math.sqrt(float(A @ A)) / den
     return b, se
 
 
-def _trend_test(uY, uM, T, unit_codes, cl, urows):
+def _trend_test(uY, uM, T, unit_codes, cl, urows, w=None):
     out = {k: NAN for k in "trend_m_share trend_y_share trend_m_f trend_y_f trend_m_p trend_y_p trend_m_q trend_m_dfr "
            "trend_corr trend_slope trend_nunits trend_G trend_m_t trend_y_t".split()}
     out["trend_ref"] = 0
@@ -162,9 +173,18 @@ def _trend_test(uY, uM, T, unit_codes, cl, urows):
     out["trend_nunits"] = int(tag.sum())
     if out["trend_nunits"] > 2:
         sm, sy = slopes["m"], slopes["y"]
-        out["trend_corr"] = float(np.corrcoef(sm, sy)[0, 1])
-        smc = sm - sm.mean()
-        out["trend_slope"] = float(smc @ (sy - sy.mean()) / (smc @ smc))
+        if w is None:
+            out["trend_corr"] = float(np.corrcoef(sm, sy)[0, 1])
+            smc = sm - sm.mean()
+            out["trend_slope"] = float(smc @ (sy - sy.mean()) / (smc @ smc))
+        else:
+            # weighted by the unit weights (Stata correlate/regress [aw])
+            wu = w[urows][first_row][tag]
+            smc = sm - np.sum(wu * sm) / wu.sum()
+            syc = sy - np.sum(wu * sy) / wu.sum()
+            sxy, sxx, syy = np.sum(wu * smc * syc), np.sum(wu * smc ** 2), np.sum(wu * syc ** 2)
+            out["trend_corr"] = float(sxy / math.sqrt(sxx * syy))
+            out["trend_slope"] = float(sxy / sxx)
     return out
 
 
@@ -180,8 +200,12 @@ def med2s_diag(data: pd.DataFrame, outcome: str, mediator: str, absorb: list[str
                unitvar: str | None = None, timevar: str | None = None, x=None, covars=None,
                covarsm=None, anticipation: int = 0, adjgap: int = 1, adjk: int = 3,
                gap=(0, 1, 2, 3), k=(3,), antk: int = 2, minsupp: float = 0.5,
-               sigcrit=1.645, keep_singletons: bool = False) -> Med2sDiag:
-    """Diagnostics for med2s (port of Stata med2s_diag). Cheap: no bootstrap."""
+               sigcrit=1.645, keep_singletons: bool = False,
+               weights: str | None = None) -> Med2sDiag:
+    """Diagnostics for med2s (port of Stata med2s_diag). Cheap: no bootstrap.
+
+    `weights` names a column of nonnegative weights, constant within unit, as
+    in `med2s`."""
     if isinstance(tests, str):
         tests = ("anticipation", "placebo", "trend", "clusters") if tests in ("all", "") else tuple(tests.split())
     for t in tests:
@@ -214,6 +238,10 @@ def med2s_diag(data: pd.DataFrame, outcome: str, mediator: str, absorb: list[str
     nunits = unit_codes.max() + 1
     CQ = np.column_stack([num(c) for c in covars]) if covars else None
     CQm = np.column_stack([num(c) for c in covarsm]) if covarsm else None
+    Wt = None
+    if weights is not None:
+        Wt = num(weights)
+        touse0 = _check_weights(Wt, touse0, unit_codes, nunits, unitvar)
 
     touse = touse0.copy()
     antic_n = 0
@@ -226,7 +254,7 @@ def med2s_diag(data: pd.DataFrame, outcome: str, mediator: str, absorb: list[str
         touse &= ~drop
     mkw = dict(cluster=cluster, unitvar=unitvar, timevar=timevar, x=x, covars=covars,
                covarsm=covarsm, anticipation=anticipation, sigcrit=sigcrit,
-               keep_singletons=keep_singletons)
+               keep_singletons=keep_singletons, weights=weights)
     sub0 = df.loc[touse0]
     R = {}
 
@@ -237,7 +265,7 @@ def med2s_diag(data: pd.DataFrame, outcome: str, mediator: str, absorb: list[str
             raise Med2sError(f"anticipation check: no pre-adoption rows at gap 0, k {antk}")
         rows = touse & (D == 0)
         for v, yv, cq in (("total", Y, CQ), ("a", M, CQm)):
-            b, se = _patt(yv, fes, Dp, rows, cq, cl, keep_singletons)
+            b, se = _patt(yv, fes, Dp, rows, cq, cl, keep_singletons, w=Wt)
             z = b / se
             R.update({f"ant_{v}": b, f"ant_{v}_se": se, f"ant_{v}_z": z,
                       f"ant_{v}_p": 2 * stats.norm.sf(abs(z))})
@@ -261,23 +289,28 @@ def med2s_diag(data: pd.DataFrame, outcome: str, mediator: str, absorb: list[str
             raise Med2sError("placebo grid: every (gap, k) window failed")
 
     if "trend" in tests:
-        uY, iY = first_stage(Y, fes, D, touse, CQ, keep_singletons=keep_singletons)
-        uM, iM = first_stage(M, fes, D, touse, CQm, keep_singletons=keep_singletons)
+        uY, iY = first_stage(Y, fes, D, touse, CQ, keep_singletons=keep_singletons, w=Wt)
+        uM, iM = first_stage(M, fes, D, touse, CQm, keep_singletons=keep_singletons, w=Wt)
         est = touse & np.isfinite(uY) & np.isfinite(uM)
         trrows, urows = est & (D == 1), est & (D == 0)
-        R.update(_trend_test(uY, uM, T, unit_codes, cl, urows))
+        R.update(_trend_test(uY, uM, T, unit_codes, cl, urows, w=Wt))
         R["trend_flag"] = int(np.isfinite(R["trend_m_p"]) and R["trend_m_p"] < 0.05)
         b_adj = med2s(sub0, outcome, mediator, absorb, treatment, adjust="placebo",
                       adjgap=adjgap, adjk=adjk, **mkw).r["b_dev"]
         R.update(_growth_test(Y, M, uY, uM, D, T, fes, unit_codes, nunits, cl, touse, est, trrows,
                          urows, b_adj, minsupp, CQ, CQm, Xs, adjgap, adjk, anticipation,
-                         keep_singletons))
+                         keep_singletons, Wt))
 
     if "clusters" in tests:
         c = cl[touse]
         G_ids, ccount = np.unique(c, return_counts=True)
-        n = int(touse.sum())
-        hhi = float(((ccount / n) ** 2).sum())
+        if Wt is None:
+            n = int(touse.sum())
+            hhi = float(((ccount / n) ** 2).sum())
+        else:
+            # weighted: shares of the total weight
+            cw = _csum(c, Wt[touse])
+            hhi = float(((cw / cw.sum()) ** 2).sum())
         trc = np.unique(c[D[touse] == 1])
         u = unit_codes[touse]
         cmin = pd.Series(c).groupby(u).transform("min").to_numpy()
@@ -290,14 +323,16 @@ def med2s_diag(data: pd.DataFrame, outcome: str, mediator: str, absorb: list[str
 
 
 def _growth_test(Y, M, uY, uM, D, T, fes, unit_codes, nunits, cl, touse, est, trrows, urows, b_adj,
-            minsupp, CQ, CQm, Xs, adjgap, adjk, anticipation, keep_singletons):
+            minsupp, CQ, CQm, Xs, adjgap, adjk, anticipation, keep_singletons, Wt=None):
     out = {k: NAN for k in ("growth_ne growth_a_slope growth_nde_slope growth_a_rate growth_nde_rate growth_a_mean "
                             "growth_nde_mean growth_a_se growth_a_z growth_a_p growth_nde_se growth_nde_z growth_nde_p growth_flag "
                             "growth_dir growth_G growth_esdiff growth_nde_se_fixed growth_b_se growth_nde_bcov growth_bdiff").split()}
     tix = _group_index(T, touse)
     aix = _unit_min(unit_codes, tix, touse & (D == 1), nunits)
     et = np.where(touse & np.isfinite(aix), tix - aix, np.nan)
-    uMbar0, uYbar0 = uM[urows].mean(), uY[urows].mean()
+    wmean = (lambda v, rows: float(v[rows].mean())) if Wt is None else \
+        (lambda v, rows: float(np.sum(Wt[rows] * v[rows]) / np.sum(Wt[rows])))
+    uMbar0, uYbar0 = wmean(uM, urows), wmean(uY, urows)
     base = trrows & (et >= 0)
     ets = et[base]
     lev_all, nunit_e = np.unique(ets, return_counts=True)        # one row per unit per period
@@ -307,8 +342,8 @@ def _growth_test(Y, M, uY, uM, D, T, fes, unit_codes, nunits, cl, touse, est, tr
         ok_lev = lev_all[nunit_e >= minsupp * n0]
         keep = base & np.isin(et, ok_lev)
         levs = np.unique(et[keep])
-        a_e = np.array([uM[keep & (et == e)].mean() for e in levs])
-        t_e = np.array([uY[keep & (et == e)].mean() for e in levs])
+        a_e = np.array([wmean(uM, keep & (et == e)) for e in levs])
+        t_e = np.array([wmean(uY, keep & (et == e)) for e in levs])
         out["growth_ne"] = len(levs)
         etk[keep] = et[keep]
         if len(levs) >= 3:
@@ -327,31 +362,39 @@ def _growth_test(Y, M, uY, uM, D, T, fes, unit_codes, nunits, cl, touse, est, tr
     psib = np.zeros(len(Y))
     Dp = _pseudo(T, D, unit_codes, nunits, touse, adjgap + anticipation, adjk)
     pre = touse & (D == 0)
-    uYp, _ = first_stage(Y, fes, Dp, pre, CQ, keep_singletons=keep_singletons)
-    uMp, _ = first_stage(M, fes, Dp, pre, CQm, keep_singletons=keep_singletons)
+    uYp, _ = first_stage(Y, fes, Dp, pre, CQ, keep_singletons=keep_singletons, w=Wt)
+    uMp, _ = first_stage(M, fes, Dp, pre, CQm, keep_singletons=keep_singletons, w=Wt)
     plrows = pre & np.isfinite(uYp) & np.isfinite(uMp) & (Dp == 1)
-    m1, rm1 = _pmom(uY, uM, unit_codes, trrows, Xs, nose=True)
-    _, ry1 = _pmom(uM, uY, unit_codes, trrows, Xs, nose=True)
-    m0, rm0 = _pmom(uYp, uMp, unit_codes, plrows, Xs, nose=True)
-    _, ry0 = _pmom(uMp, uYp, unit_codes, plrows, Xs, nose=True)
-    df1, df0 = m1["n"] - m1["q"], m0["n"] - m0["q"]
+    m1, rm1 = _pmom(uY, uM, unit_codes, trrows, Xs, nose=True, w=Wt)
+    _, ry1 = _pmom(uM, uY, unit_codes, trrows, Xs, nose=True, w=Wt)
+    m0, rm0 = _pmom(uYp, uMp, unit_codes, plrows, Xs, nose=True, w=Wt)
+    _, ry0 = _pmom(uMp, uYp, unit_codes, plrows, Xs, nose=True, w=Wt)
+    df1, df0 = m1["df"], m0["df"]
+    w1 = np.ones(int(trrows.sum())) if Wt is None else Wt[trrows]
+    w0 = np.ones(int(plrows.sum())) if Wt is None else Wt[plrows]
     pxy1, pxx1 = (ry1 * rm1)[trrows], (rm1 ** 2)[trrows]
     pxy0, pxx0 = (ry0 * rm0)[plrows], (rm0 ** 2)[plrows]
-    v1, v0 = pxx1.sum() / df1, pxx0.sum() / df0
+    v1, v0 = (w1 * pxx1).sum() / df1, (w0 * pxx0).sum() / df0
     d = v1 - v0
     b_rep = NAN
     if df1 > 0 and df0 > 0 and np.isfinite(d) and d > 0:
-        b_rep = (pxy1.sum() / df1 - pxy0.sum() / df0) / d
+        b_rep = ((w1 * pxy1).sum() / df1 - (w0 * pxy0).sum() / df0) / d
         z1 = pxy1 - b_rep * pxx1
         z0 = pxy0 - b_rep * pxx0
-        psib[trrows] = (z1 - z1.mean()) / (df1 * d)
-        psib[plrows] = -(z0 - z0.mean()) / (df0 * d)
+        if Wt is None:
+            psib[trrows] = (z1 - z1.mean()) / (df1 * d)
+            psib[plrows] = -(z0 - z0.mean()) / (df0 * d)
+        else:
+            psib[trrows] = w1 * (z1 - np.sum(w1 * z1) / w1.sum()) / (df1 * d)
+            psib[plrows] = -w0 * (z0 - np.sum(w0 * z0) / w0.sum()) / (df0 * d)
     out["growth_bdiff"] = _reldif(b_rep, b_adj)
 
     # event-study scores on the estimation rows (_med2s_growthes)
     estk = est.copy()
-    uy, iy = first_stage(Y, fes, D, estk, CQ, screen_ident=False, keep_singletons=True, return_design=True)
-    um, im = first_stage(M, fes, D, estk, CQm, screen_ident=False, keep_singletons=True, return_design=True)
+    uy, iy = first_stage(Y, fes, D, estk, CQ, screen_ident=False, keep_singletons=True,
+                         return_design=True, w=Wt)
+    um, im = first_stage(M, fes, D, estk, CQm, screen_ident=False, keep_singletons=True,
+                         return_design=True, w=Wt)
     idx = iy["idx"]
     assert np.array_equal(idx, im["idx"])
     e_k = etk[idx]
@@ -360,12 +403,14 @@ def _growth_test(Y, M, uY, uM, D, T, fes, unit_codes, nunits, cl, touse, est, tr
     if K < 3:
         return out
     X2 = np.column_stack([(e_k == L).astype(float) for L in lev])
-    bread = np.linalg.inv(X2.T @ X2)
+    wk = iy["w_k"]
+    X2w = X2 if wk is None else X2 * wk[:, None]
+    bread = np.linalg.inv(X2.T @ X2w)
     uyk, umk = iy["u_k"], im["u_k"]
-    by, bm = bread @ (X2.T @ uyk), bread @ (X2.T @ umk)
+    by, bm = bread @ (X2w.T @ uyk), bread @ (X2w.T @ umk)
     tk = iy["treat_k"].astype(float)
-    SY = hdfe_scores(iy["design"], X2, uyk - X2 @ by, uyk * (1 - tk))
-    SM = hdfe_scores(im["design"], X2, umk - X2 @ bm, umk * (1 - tk))
+    SY = hdfe_scores(iy["design"], X2, uyk - X2 @ by, uyk * (1 - tk), w=wk)
+    SM = hdfe_scores(im["design"], X2, umk - X2 @ bm, umk * (1 - tk), w=wk)
     c = cl[idx]
     AY, AM, pb = _csum(c, SY), _csum(c, SM), _csum(c, psib[idx])
     w = lev - lev.mean()

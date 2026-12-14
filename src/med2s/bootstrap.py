@@ -72,6 +72,8 @@ class Med2sCI:
             for c in ("sig_d", "sig_se", "sig_t", "sig_G"):
                 out[f"pe_{c}"] = self.point.r[c]
         out.attrs.update(level=self.level, mediator=self.mediator, adjust=self.point.adjust)
+        if self.point.weights:
+            out.attrs["weights"] = self.point.weights
         return out
 
     def save_draws(self, path: str) -> None:
@@ -79,13 +81,16 @@ class Med2sCI:
         adjustment in meta_* columns, for med2s_sens / med2s_report later."""
         out = self.to_draws()
         out["meta_level"], out["meta_mediator"], out["meta_adjust"] = self.level, self.mediator, self.point.adjust
+        if self.point.weights:
+            out["meta_weights"] = self.point.weights
         out.to_csv(path, index=False)
 
     def summary(self) -> str:
         t = self.table
         lines = ["-" * 84,
                  f"med2s cluster bootstrap: {self.signal.get('nvalid', 0):.0f} of {len(self.draws)} reps ran, "
-                 f"{self.level:g}% percentile CI",
+                 f"{self.level:g}% percentile CI"
+                 + (f", weights {self.point.weights}" if self.point.weights else ""),
                  "-" * 84,
                  f"{'quantity':24s}{'estimate':>12s}{'boot SE':>12s}{'CI low':>12s}{'CI high':>12s}{'valid':>8s}"]
         for name, row in t.iterrows():
@@ -109,7 +114,8 @@ def med2s_ci(data: pd.DataFrame, outcome: str, mediator: str, absorb: list[str],
     """Cluster-bootstrap inference for med2s (B = 1000 by default).
 
     Cluster at the level where treatment is assigned. Extra keyword arguments
-    are passed to `med2s`. `cluster_draws` (a list of arrays of cluster
+    are passed to `med2s`, including `weights` (each resampled row keeps its
+    weight). `cluster_draws` (a list of arrays of cluster
     labels, one per replicate) replaces the random draws; it exists so the
     resampler can be tested against Stata's bsample draws.
     """
