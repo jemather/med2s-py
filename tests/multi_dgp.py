@@ -1,6 +1,7 @@
 """Two-or-more-mediator panels for the multi-mediator prototype (tests and simulations).
 
-r1, 2026-12-16, branch multimed. Design: /srv/med2s/notes/multimediator_design.md section 6.1.
+r2, 2026-12-16, branch multimed. r2: rho = 1 allowed (exactly proportional draws); draws for
+rho < 1 unchanged from r1. Design: /srv/med2s/notes/multimediator_design.md section 6.1.
 
     M_k = alpha_ik + gamma_tk + S_k + N_k
     S_k = D (delta_k + eta_kit), eta row-level, sd sd_eta[k], corr rho_eta; with h, S_2 += h S_1
@@ -16,6 +17,8 @@ import pandas as pd
 def _corr_normal(rng, n, sds, rho):
     K = len(sds)
     C = np.full((K, K), rho) + (1 - rho) * np.eye(K)
+    if rho >= 1:                                   # one shared draw, scaled per column
+        return np.repeat(rng.standard_normal((n, 1)), K, axis=1) * np.asarray(sds, float)
     L = np.linalg.cholesky(C)
     return (rng.standard_normal((n, K)) @ L.T) * np.asarray(sds, float)
 
