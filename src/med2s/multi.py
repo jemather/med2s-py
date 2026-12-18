@@ -1,8 +1,10 @@
 """med2s with several mediators: a joint, placebo-adjusted b-path (PROTOTYPE).
 
-Prototype r1, 2026-12-16 (branch multimed; not part of any release). Design:
-/srv/med2s/notes/multimediator_design.md r1. With one mediator every number equals
+Prototype r2, 2026-12-18 (branch multimed; not part of any release). Design:
+/srv/med2s/notes/multimediator_design.md. With one mediator every number equals
 med2s() 1.1.0.
+r2: med2s_multi_ci, a cluster bootstrap with percentile intervals (estimates unchanged).
+r1: 2026-12-16, first version.
 
 Estimator (K mediators):
     first stages   one per variable (Y, M1..MK), on untreated rows, as med2s
@@ -318,3 +320,78 @@ def med2s_multi(data: pd.DataFrame, outcome: str, mediators: list[str], absorb: 
     v.update({k: np.asarray(val, float) for k, val in mats.items()})
     return Med2sMultiResult(mediators=mediators, r=r, v=v, adjust=adjust, weights=weights,
                             warnings=warnings)
+
+
+# ---------------------------------------------------------------- bootstrap (prototype r2)
+
+BOOT_STATS = ("total", "nie", "nde", "lowsignal", "pd")
+BOOT_VSTATS = ("a", "b", "nie", "lowsignal")
+
+
+def _boot_frame(df, cl_codes, unit_codes, groups, pick, unitvar, clname):
+    """One resample: the rows of each drawn cluster, in draw order; every drawn copy gets
+    its own cluster id (its draw position) and its own unit ids, as med2s_ci."""
+    idx = np.concatenate([groups[g] for g in pick])
+    k = np.repeat(np.arange(len(pick)), [len(groups[g]) for g in pick])
+    out = df.iloc[idx].copy()
+    _, inv = np.unique(k * (unit_codes.max() + 1) + unit_codes[idx], return_inverse=True)
+    out[unitvar] = inv + 1
+    out[clname] = k + 1
+    return out
+
+
+def _boot_row(res):
+    row = {s: res.r[s] for s in BOOT_STATS}
+    for s in BOOT_VSTATS:
+        for j, val in enumerate(res.v[s if s != "nie" else "nie"]):
+            row[f"{s}{j + 1}"] = val
+    return row
+
+
+def med2s_multi_ci(data: pd.DataFrame, outcome: str, mediators: list[str], absorb: list[str],
+                   treatment: str, cluster: str | None = None, reps: int = 1000, seed: int = 1,
+                   level: float = 95, _picks=None, **kw) -> dict:
+    """Cluster bootstrap with percentile intervals for med2s_multi (prototype r2).
+
+    Resamples clusters (units if cluster is None) with replacement and re-runs everything
+    (every first stage, the placebo refit, the moments). A replicate whose S1 - S0 is not
+    positive definite has no b; it is counted (`undefined`) and left out of the b and NIE
+    percentiles, as med2s_ci leaves out missing draws. `_picks` (tests only): a list of
+    cluster-index arrays to use instead of random draws.
+    Returns dict(point=Med2sMultiResult, draws=DataFrame, ci=DataFrame, undefined=int).
+    """
+    from .bootstrap import stata_pctile
+    point = med2s_multi(data, outcome, mediators, absorb, treatment, cluster=cluster, **kw)
+    unitvar = kw.get("unitvar") or list(absorb)[0]
+    df = data.reset_index(drop=True)
+    unit_codes = pd.factorize(df[unitvar])[0]
+    clcol = cluster or unitvar
+    cl_codes = pd.factorize(df[clcol])[0]
+    G = cl_codes.max() + 1
+    order = np.argsort(cl_codes, kind="stable")
+    bounds = np.searchsorted(cl_codes[order], np.arange(G + 1))
+    groups = [order[bounds[g]:bounds[g + 1]] for g in range(G)]
+    rng = np.random.default_rng(seed)
+    picks = _picks if _picks is not None else (rng.integers(0, G, G) for _ in range(reps))
+    clname = "__mm_cl"
+    rows = []
+    for pick in picks:
+        bdf = _boot_frame(df, cl_codes, unit_codes, groups, np.asarray(pick), unitvar, clname)
+        try:
+            rb = med2s_multi(bdf, outcome, mediators, absorb, treatment, cluster=clname, **kw)
+            rows.append(_boot_row(rb))
+        except Med2sError as e:
+            rows.append({"error": str(e)[:200]})
+    draws = pd.DataFrame(rows)
+    lo, hi = (100 - level) / 2, 100 - (100 - level) / 2
+    K = len(mediators)
+    names = ["total", "nie", "nde"] + [f"{s}{j}" for s in ("a", "b", "nie") for j in range(1, K + 1)]
+    pt = _boot_row(point)
+    ci = []
+    for nm in names:
+        x = draws[nm].to_numpy(float) if nm in draws else np.array([])
+        ok = x[np.isfinite(x)]
+        ci.append(dict(stat=nm, estimate=pt[nm], lo=stata_pctile(ok, lo), hi=stata_pctile(ok, hi),
+                       reps=len(ok), se=float(ok.std(ddof=1)) if len(ok) > 1 else NAN))
+    undefined = int((draws.get("pd", pd.Series(dtype=float)) != 1).sum()) if point.adjust == "placebo" else 0
+    return dict(point=point, draws=draws, ci=pd.DataFrame(ci), undefined=undefined)

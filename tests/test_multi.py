@@ -110,3 +110,50 @@ def test_collinear_pair_not_inverted(two):
     r = med2s_multi(df, "Y", ["M1", "M3"], ["unit", "time"], "D", cluster="unit")
     assert r.r["pd"] == 0 and r.r["lowsignal"] == 1
     assert np.all(np.isnan(r.v["b"])) and np.isnan(r.r["nie"])
+
+
+# ---------------------------------------------------------------- bootstrap isolation (r2)
+
+from med2s.multi import med2s_multi_ci  # noqa: E402
+
+
+def test_boot_identity_draw_equals_point(two):
+    """A draw that takes every cluster once, in order, reproduces the point estimate."""
+    df, _ = two
+    G = df["unit"].nunique()
+    out = med2s_multi_ci(df, "Y", ["M1", "M2"], ["unit", "time"], "D", cluster="unit",
+                         _picks=[np.arange(G), np.arange(G)[::-1]])
+    p = out["point"]
+    for _, d in out["draws"].iterrows():
+        assert _same(d["total"], p.r["total"], 1e-11) and _same(d["nie"], p.r["nie"], 1e-11)
+        for j in range(2):
+            assert _same(d[f"b{j+1}"], p.v["b"][j], 1e-11)
+            assert _same(d[f"a{j+1}"], p.v["a"][j], 1e-11)
+
+
+def test_boot_duplicates_equal_integer_weights(two):
+    """A draw with repeats gives the point estimates of the original data weighted by each
+    cluster's count (weights = copies; checks that copies become separate units)."""
+    df, _ = two
+    df = df.copy()
+    G = df["unit"].nunique()
+    rng = np.random.default_rng(7)
+    pick = rng.integers(0, G, G)
+    cnt = np.bincount(pick, minlength=G)
+    codes = pd.factorize(df["unit"])[0]
+    df["w"] = cnt[codes].astype(float)
+    out = med2s_multi_ci(df, "Y", ["M1", "M2"], ["unit", "time"], "D", cluster="unit", _picks=[pick])
+    d = out["draws"].iloc[0]
+    rw = med2s_multi(df, "Y", ["M1", "M2"], ["unit", "time"], "D", cluster="unit", weights="w")
+    assert _same(d["total"], rw.r["total"], 1e-9) and _same(d["nie"], rw.r["nie"], 1e-9)
+    for j in range(2):
+        assert _same(d[f"b{j+1}"], rw.v["b"][j], 1e-9), (d[f"b{j+1}"], rw.v["b"][j])
+        assert _same(d[f"a{j+1}"], rw.v["a"][j], 1e-9)
+
+
+def test_boot_random_reps_run(two):
+    df, _ = two
+    out = med2s_multi_ci(df, "Y", ["M1", "M2"], ["unit", "time"], "D", cluster="unit", reps=20, seed=3)
+    assert len(out["draws"]) == 20 and "error" not in out["draws"]
+    ci = out["ci"].set_index("stat")
+    assert np.all(ci["lo"] <= ci["hi"])
