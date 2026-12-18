@@ -33,6 +33,55 @@ ci = med2s_ci(df, outcome="y", mediator="m", absorb=["unit", "year"],
 print(ci.summary())
 ```
 
+On the bundled example this prints (the bootstrap with `seed=20261130`):
+
+```text
+Mediation, two-stage DiD                        Number of obs     =      2,400
+Outcome:   y                                    Treated rows      =        900
+Mediator:  m                                    Clusters          =         40
+Treatment: d
+------------------------------------------------------------------------------
+             |   Estimate
+-------------+----------------------------------------------------------------
+       Total |   1.400677
+         NIE |   .8279422
+         NDE |   .5727349
+      a-path |   1.088936
+      b-path |   .7603222
+------------------------------------------------------------------------------
+Placebo-adjusted b (gap 1, k 3). t_d = 7.20. Inference: med2s_ci.
+Fewer than 100 clusters: t_d is liberal; check med2s_ci's bound for d.
+Placebo refit: 30 singleton row(s) dropped, 90 placebo row(s) lost.
+
+Mediation, cluster bootstrap                    Number of obs     =      2,400
+Outcome:   y                                    Clusters          =         40
+Mediator:  m                                    Replications      =      1,000
+Treatment: d
+------------------------------------------------------------------------------
+             |   Estimate    Boot SE [95% percentile CI]   Valid reps
+-------------+----------------------------------------------------------------
+       Total |   1.400677   .0858716   1.227656   1.560128      1,000
+         NIE |   .8279422   .1108943   .6410286   1.061061      1,000
+         NDE |   .5727349   .1246651   .3061378   .8109737      1,000
+      a-path |   1.088936   .0797367   .9217242   1.235546      1,000
+      b-path |   .7603222   .0855768    .620553   .9649794      1,000
+-------------+----------------------------------------------------------------
+    signal d |   1.103153   .1598089   .8042901    1.44454      1,000
+------------------------------------------------------------------------------
+Placebo-adjusted b (gap 1, k 3). t_d = 7.20; 5% bootstrap bound for d = .854.
+```
+
+The output is compact: a header, one table, and one-line notes that appear
+only when they apply. Every value it leaves out stays in the results
+(`res.r`, `ci.table`, `ci.signal`). In the bootstrap, a rep whose resampled
+signal d = v1 - v0 is <= 0 runs with b, NIE and NDE undefined; that is not a
+failure, and the b, NIE and NDE intervals use only the reps where b is
+defined (`ci.nundef` counts the others). A rep in which med2s raises an error
+fails (`ci.nfail`, the messages in `ci.failures`); its row in the draws has
+`rc = 1` and every statistic missing. `progress=True` prints one dot per 10
+reps, x for a batch with a failed rep. `med2s_report(...)` returns a
+DataFrame; `.summary()` prints the compact results table.
+
 Options, defaults and returned names follow the Stata package: `res["sig_t"]`
 is Stata's `r(sig_t)`. Cluster at the level where treatment is assigned.
 

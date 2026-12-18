@@ -5,6 +5,11 @@ one-to-one with the Stata package.
 
 1.1.0: weights= (a column, constant within unit), as Stata med2s 1.1.0's
 [pweight]/[aweight]; unweighted arithmetic unchanged.
+1.1.1: compact display (as Stata med2s 1.1.1): header, one table, one-line
+notes; the placebo readouts left the display (every value stays in `r`).
+With a single cluster the clustered SEs are 0, as Stata (they raised
+ZeroDivisionError, which stopped med2s_ci when a rep drew one treated
+cluster). Estimates unchanged.
 """
 from __future__ import annotations
 
@@ -14,6 +19,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
+from . import _display as D
 from .firststage import first_stage
 
 NAN = float("nan")
@@ -32,6 +38,10 @@ class Med2sResult:
     version: str = "dev"
     warnings: list = field(default_factory=list)
     weights: str | None = None
+    outcome: str = ""
+    mediator: str = ""
+    treatment: str = ""
+    nclusters: int | None = None        # clusters in the estimation sample (display)
 
     def __getitem__(self, k):
         return self.r[k]
@@ -50,30 +60,52 @@ class Med2sResult:
     def lowsignal(self): return bool(self.r["lowsignal"] == 1)
 
     def summary(self) -> str:
+        """The compact display (1.1.1): header, one table, one-line notes that
+        appear only when they apply. Every value it leaves out is in `r`."""
         r = self.r
-        f = lambda v: "         ." if v is None or not np.isfinite(v) else f"{v:10.4f}"
-        lines = ["-" * 72, "med2s: mediation in staggered-adoption DiD (two-stage first stage)",
-                 f"  N = {r['N']:.0f}, treated rows {r['ntreat']:.0f}, adjust({self.adjust})"]
-        if self.weights:
-            lines.append(f"  weights: {self.weights} (constant within unit)")
-        lines += ["-" * 72,
-                 f"  Total            {f(r['total'])}",
-                 f"  NIE (indirect)   {f(r['dev_nie'])}",
-                 f"  NDE (direct)     {f(r['dev_nde'])}",
-                 f"  a                {f(r['a'])}",
-                 f"  b (within{', adjusted' if self.adjust == 'placebo' else ', UNADJUSTED'}) {f(r['b_dev'])}"]
+        L = ["", D.header("Mediation, two-stage DiD", "Number of obs", D.fc(r["N"])),
+             D.header("Outcome:   " + D.abbrev(self.outcome, 32), "Treated rows", D.fc(r["ntreat"])),
+             D.header("Mediator:  " + D.abbrev(self.mediator, 32),
+                      *(("Clusters", D.fc(self.nclusters)) if self.nclusters is not None else ())),
+             D.header("Treatment: " + D.abbrev(self.treatment, 32),
+                      *(("Weights", D.abbrev(self.weights, 10)) if self.weights else ())),
+             D.hline("-"), D.at((14, "|"), (15, f"{'Estimate':>11}")), D.hline("+"),
+             D.trow("Total", [r["total"]]), D.trow("NIE", [r["dev_nie"]]),
+             D.trow("NDE", [r["dev_nde"]]), D.trow("a-path", [r["a"]]),
+             D.trow("b-path", [r["b_dev"]])]
+        if self.version in ("levels", "both"):
+            L += [D.hline("+"), D.trow("NIE levels", [r["lev_nie"]]),
+                  D.trow("NDE levels", [r["lev_nde"]]), D.trow("b levels", [r["b_lev"]])]
+        L.append(D.hline("-"))
+        sigc = r["sigcrit"]
         if self.adjust == "placebo":
-            lines += [f"  b (unadjusted)   {f(r['b_dev_unadj'])}",
-                      f"  placebo rows {r['pl_n']:.0f}, signal share {f(r['sshare']).strip()}, "
-                      f"t_d {f(r['sig_t']).strip()} ({r['sig_G']:.0f} clusters)"]
-            if r["lowsignal"] == 1:
-                lines.append("  LOW SIGNAL: the adjusted b-path may not be identified (a label; "
-                             "report the bootstrap interval unconditionally).")
-            lines.append("  Adjusted quantities have no analytic SE: use med2s_ci() for inference.")
-        for w in self.warnings:
-            lines.append("  warning: " + w)
-        lines.append("-" * 72)
-        return "\n".join(lines)
+            L.append(f"Placebo-adjusted b (gap {r['adjgap']:.0f}, k {r['adjk']:.0f}). "
+                     f"t_d = {D.f(r['sig_t'], 4, 2).strip()}. Inference: med2s_ci.")
+            if not _isnum(r["b_dev"]):
+                L.append("b-path undefined (d = v1 - v0 <= 0): NIE and NDE are not identified.")
+            elif r["lowsignal"] == 1:
+                why = []
+                if np.isfinite(sigc) and (not _isnum(r["sig_t"]) or r["sig_t"] < sigc):
+                    why.append(f"t_d = {D.f(r['sig_t'], 4, 2).strip()} < {sigc:g}")
+                if r["minsignal"] > 0 and _isnum(r["sshare"]) and r["sshare"] < r["minsignal"]:
+                    why.append(f"signal share < {r['minsignal']:g}")
+                L.append(f"b-path, NIE, NDE not identified ({'; '.join(why)}).")
+            elif _isnum(r["sig_G"]) and r["sig_G"] < 100 and np.isfinite(sigc):
+                L.append("Fewer than 100 clusters: t_d is liberal; check med2s_ci's bound for d.")
+            if _isnum(r["pl_sing_n"]) and r["pl_sing_n"] > 0:
+                L.append(f"Placebo refit: {r['pl_sing_n']:.0f} singleton row(s) dropped, "
+                         f"{r['pl_sing_lost']:.0f} placebo row(s) lost.")
+        else:
+            L += ["Unadjusted b. Inference: med2s_ci.",
+                  "adjust='none': b-path biased toward the mediator's ordinary variation."]
+        if r["sing_n"] > 0:
+            L.append(f"Singletons: {r['sing_n']:.0f} row(s) dropped, "
+                     f"{r['sing_lost']:.0f} treated row(s) lost.")
+        nu = r["unid_n"] + (r["pl_unid_n"] if _isnum(r["pl_unid_n"]) else 0)
+        if nu > 0:
+            L.append(f"Not identified: {nu:.0f} treated/placebo row(s) dropped; "
+                     "see the docs on identification.")
+        return D.fit(L)
 
     def __repr__(self):
         return self.summary()
@@ -175,11 +207,16 @@ def _ols(y, X, cl=None, absorbed=0, w=None):
         rss = e @ we
     K = k + absorbed
     if cl is None:
-        V = XtX_inv * rss / (n - K)
+        V = XtX_inv * rss / (n - K) if n - K > 0 else np.full_like(XtX_inv, np.nan)
     else:
         S = _cluster_sums(cl, X * we[:, None])
         G = S.shape[0]
-        V = XtX_inv @ (S.T @ S) @ XtX_inv * (G / (G - 1)) * ((n - 1) / (n - K))
+        # 1.1.1: one cluster gives SE 0, as Stata (it raised ZeroDivisionError,
+        # e.g. in a bootstrap rep that drew a single treated cluster)
+        if n - K <= 0:
+            V = np.full_like(XtX_inv, np.nan)
+        else:
+            V = XtX_inv @ (S.T @ S) @ XtX_inv * (G / (G - 1) if G > 1 else 0.0) * ((n - 1) / (n - K))
     return beta, np.sqrt(np.maximum(np.diag(V), 0))
 
 
@@ -244,6 +281,8 @@ def _pmom(uy, um, unit_codes, rows, x=None, cl=None, nose=False, w=None):
                 G = len(g)
                 if G > 1:
                     res["se"] = math.sqrt((g @ g) / sxxn ** 2 * G / (G - 1))
+                elif G == 1:
+                    res["se"] = 0.0     # 1.1.1: as Stata
     return res, rm_full
 
 
@@ -539,4 +578,6 @@ def med2s(data: pd.DataFrame, outcome: str, mediator: str, absorb: list[str], tr
              sing_lost=max(iY["n_single_tr"], iM["n_single_tr"]),
              pl_sing_n=pl_sing_n, pl_sing_lost=pl_sing_lost)
     R = {k: (float(v) if v is not None else NAN) for k, v in R.items()}
-    return Med2sResult(r=R, adjust=adjust, version=version, warnings=warnings, weights=weights)
+    ncl = int(len(np.unique(cl_codes[est]))) if cluster is not None else None
+    return Med2sResult(r=R, adjust=adjust, version=version, warnings=warnings, weights=weights,
+                       outcome=outcome, mediator=mediator, treatment=treatment, nclusters=ncl)

@@ -9,15 +9,24 @@ per replicate with total, a, dev_nie, dev_nde, mom_c1, mom_v1, mom_c0, mom_v0
 columns (level, mediator, adjust). Pass a `Med2sCI` (from `med2s_ci`), a
 DataFrame in that layout, or the path of a CSV written by
 `Med2sCI.save_draws`, by R's `med2s_save_draws`, or exported from a Stata
-draws file.
+draws file. Files with or without the `rc` column (1.1.1) are read alike.
+
+1.1.1 (as Stata 1.1.1): compact displays. med2s_sens: 3-line header, one
+table (share, pi, b_S, NIE and NDE with CIs), breakdown line; the valid-reps
+column became a note shown only when some reps have b_S undefined.
+med2s_report returns a `Med2sReport` (a DataFrame with `summary()`): estimates
+on one row, CIs below; the signal share left the display (still in the
+table and the export). The export gains a `weights` column (the weights
+column name; empty when unweighted). Estimates unchanged.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
 
+from . import _display as D
 from .bootstrap import Med2sCI, stata_pctile
 from .estimate import Med2sError
 
@@ -28,20 +37,24 @@ def _load(draws):
     """(draws table, metadata) from a Med2sCI, a DataFrame or a CSV path."""
     if isinstance(draws, Med2sCI):
         return draws.to_draws(), {"level": draws.level, "mediator": draws.mediator,
-                                  "adjust": draws.point.adjust, "weights": draws.point.weights}
+                                  "adjust": draws.point.adjust, "weights": draws.point.weights,
+                                  "source": "(med2s_ci result)"}
     if isinstance(draws, pd.DataFrame):
         df = draws
+        src = "(DataFrame)"
     else:
+        src = str(draws)
         # parse every float exactly, so a saved file reproduces the same
         # numbers: pandas 2's default parser can be off in the last bit
         # (pandas 3 is exact by default and deprecates the option)
         exact = {} if int(pd.__version__.split(".")[0]) >= 3 else {"float_precision": "round_trip"}
         df = pd.read_csv(draws, **exact)
     meta = dict(df.attrs)
+    meta["source"] = src
     for k in ("level", "mediator", "adjust", "weights"):
         if f"meta_{k}" in df.columns:
             v = df[f"meta_{k}"].iloc[0]
-            meta[k] = float(v) if k == "level" else str(v)
+            meta[k] = float(v) if k == "level" else ("" if pd.isna(v) else str(v))
     return df, meta
 
 
@@ -58,26 +71,49 @@ class Med2sSens:
     breakdown: pd.DataFrame | None
     r: dict
     weights: str | None = None
+    mediator: str = ""
+    source: str = ""
+    reps: int = 0
+    force: bool = False
+    notes: dict = field(default_factory=dict)   # breakdown note per pi (display)
+    searched: bool = False                       # breakdown computed (display)
 
     @property
     def breakdown_share(self):
         return self.r.get("breakdown_share", float("nan"))
 
     def summary(self) -> str:
-        L = ["-" * 92, "med2s_sens: sensitivity to treatment-induced M-Y confounding",
-             f"  point estimate: a {self.r['a_pe']:.4f}  b_adj {self.r['b_pe']:.4f}  NIE {self.r['nie_pe']:.4f}"
-             f"  total {self.r['total_pe']:.4f}  signal {self.r['sshare_pe']:.3f}"]
-        if self.weights:
-            L.append(f"  weights: {self.weights}")
-        if self.r["lowsignal"] == 1:
-            L.append("  NOT IDENTIFIED: the low-signal flag fired at the point estimate; grid for reference only.")
-        L += ["-" * 92, self.table.to_string(index=False, float_format=lambda v: f"{v:.4f}")]
-        if self.breakdown is not None:
-            for _, b in self.breakdown.iterrows():
-                L.append(f"  breakdown share (pi {b['pi']:.2f}): {b['share']:.4f}"
-                         + ("  (not monotone on the grid)" if b["nonmonotone"] == 1 else ""))
-        L.append("-" * 92)
-        return "\n".join(L)
+        """The compact display (1.1.1)."""
+        r, T = self.r, self.table
+        L = ["", D.header("Sensitivity to treatment-induced confounding", "Replications", D.fc(self.reps)),
+             D.header("Mediator:  " + D.abbrev(self.mediator, 32),
+                      *(("Weights", D.abbrev(self.weights, 10)) if self.weights else ())),
+             "Draws:     " + D.abbrev(self.source, 36)]
+        if r["lowsignal"] == 1:
+            td = r.get("t_d_pe", float("nan"))
+            why = f"t_d = {td:.2f}" if np.isfinite(td) else "flagged low-signal"
+            L += [f"Not identified at the point estimate ({why}): grid for reference only;",
+                  "breakdown forced." if self.force else "no breakdown."]
+        cih = f"[{r['level']:g}% CI]"
+        L += [D.hline("-", 12), f"{'share':>6}{'pi':>5} |" + f"{'b_S':>9}{'NIE':>9}{cih:>18}{'NDE':>9}{cih:>18}",
+              D.hline("+", 12)]
+        for _, t in T.iterrows():
+            L.append(f"{t.share:6.2f}{t.pi:5.2f} |" + "".join(
+                " " + D.g(v, 8) for v in (t.b_S, t.nie, t.nie_lo, t.nie_hi, t.nde, t.nde_lo, t.nde_hi)))
+        L.append(D.hline("-", 12))
+        nvmin = int(T.nvalid.min()) if len(T) else self.reps
+        if nvmin < self.reps:
+            L.append(f"CIs use the reps where b_S is defined (fewest: {nvmin} of {self.reps}).")
+        if self.searched:
+            for _, bd in self.breakdown.iterrows():
+                note = self.notes.get(bd.pi, "")
+                line = f"Breakdown share (pi = {bd.pi:.2f}): {D.f(bd.share, 6, 4).strip()}"
+                if note:
+                    line += f" ({note})"
+                L.append(line)
+                if bd.nonmonotone == 1:
+                    L.append("Warning: CI inclusion of 0 is not monotone in share; breakdown not unique.")
+        return D.fit(L)
 
     def __repr__(self):
         return self.summary()
@@ -136,22 +172,27 @@ def med2s_sens(draws, share=DEFAULT_SHARE, pi=(0,), level: float | None = None,
     SM = pd.DataFrame(rows, columns="share pi b_S nie nie_lo nie_hi nde nde_lo nde_hi nvalid ci_has0".split())
 
     r = dict(b_pe=bpe, a_pe=ape, nie_pe=ape * bpe, total_pe=tpe, dc_pe=dc, dv_pe=dv,
-             sshare_pe=sshare, level=level, lowsignal=lowsig)
+             sshare_pe=sshare, level=level, lowsignal=lowsig,
+             t_d_pe=float(df["pe_sig_t"].iloc[0]) if "pe_sig_t" in df else np.nan)
     BD = None
     dobd = (not nobreakdown) and (not lowsig or force)
     if not nobreakdown and not dobd:
         BD = pd.DataFrame([(p, np.nan, 0) for p in pi], columns=["pi", "share", "nonmonotone"])
         r["breakdown_share"] = np.nan
+    notes = {}
     if dobd:
         bds = []
         for p in pi:
             bd = np.nan
             e0 = _eval(df, 0, p, dc, dv, lo, hi)
             if not np.isfinite(e0["inc0"]):
-                pass
+                notes[p] = "undefined (too few valid draws)"
             elif e0["inc0"] == 1:
                 bd = 0.0
-            elif _eval(df, 1, p, dc, dv, lo, hi)["inc0"] == 1:
+                notes[p] = "the unadjusted-for-confounding CI already includes 0"
+            elif _eval(df, 1, p, dc, dv, lo, hi)["inc0"] != 1:
+                notes[p] = "CI excludes 0 even at share 1 (check the draws)"
+            else:
                 a0, a1 = 0.0, 1.0
                 while a1 - a0 > tolerance:
                     m = (a0 + a1) / 2
@@ -170,7 +211,51 @@ def med2s_sens(draws, share=DEFAULT_SHARE, pi=(0,), level: float | None = None,
             bds.append((p, bd, nonmono))
         BD = pd.DataFrame(bds, columns=["pi", "share", "nonmonotone"])
         r["breakdown_share"] = float(BD.share.iloc[0])
-    return Med2sSens(table=SM, breakdown=BD, r=r, weights=meta.get("weights") or None)
+    return Med2sSens(table=SM, breakdown=BD, r=r, weights=meta.get("weights") or None,
+                     mediator=meta.get("mediator", ""), source=meta.get("source", ""), reps=len(df),
+                     force=force, notes=notes, searched=dobd)
+
+
+class Med2sReport(pd.DataFrame):
+    """med2s_report's table: a DataFrame (one row per mediator) with a
+    compact `summary()` (1.1.1). Derived frames are plain DataFrames."""
+
+    @property
+    def _constructor(self):
+        return pd.DataFrame
+
+    def summary(self) -> str:
+        lev, pi = self.attrs.get("level", 95), self.attrs.get("pi", 0)
+        force = self.attrs.get("force", False)
+        wts = self.attrs.get("weights", [""] * len(self))
+
+        def num(v):
+            if not np.isfinite(v):
+                return "."
+            return f"{v:,.0f}" if abs(v) >= 100 else f"{v:.3f}"
+
+        L = ["", f"Mediation results ({lev:g}% percentile CIs; breakdown share at pi = {pi:g})",
+             D.hline("-"), f"{'Mediator':<12} |{'Total':>16}{'NIE':>16}{'NDE':>16}{'t_d':>6}{'Breakdown':>10}",
+             D.hline("+")]
+        anyw = False
+        for (lab, t), w in zip(self.iterrows(), wts):
+            ident = t.identified == 1 or force
+            e1, c1 = num(t.total), f"[{num(t.total_lo)},{num(t.total_hi)}]"
+            if ident:
+                e2, e3 = num(t.nie), num(t.nde)
+                c2, c3 = f"[{num(t.nie_lo)},{num(t.nie_hi)}]", f"[{num(t.nde_lo)},{num(t.nde_hi)}]"
+                bds = D.f(t.breakdown, 1, 2).strip()
+            else:
+                e2, e3, c2, c3, bds = "not ident.", "--", "", "", "--"
+            star = "*" if w else ""
+            anyw = anyw or bool(w)
+            lab = D.abbrev(lab, 11) + star
+            L += [f"{lab:<12} |{e1:>16}{e2:>16}{e3:>16}{D.f(t.t_d, 1, 2).strip():>6}{bds:>10}",
+                  f"{'':12} |{c1:>16}{c2:>16}{c3:>16}"]
+        L.append(D.hline("-"))
+        if anyw:
+            L.append("* weighted run.")
+        return D.fit(L)
 
 
 def med2s_report(draws_list, labels=None, pi: float = 0.0, level: float | None = None,
@@ -180,13 +265,15 @@ def med2s_report(draws_list, labels=None, pi: float = 0.0, level: float | None =
     Columns: total total_lo total_hi nie nie_lo nie_hi nde nde_lo nde_hi sshare
     breakdown identified t_d, one row per mediator. A mediator flagged
     low-signal is reported as not identified (NIE, NDE and breakdown missing)
-    unless force=True.
+    unless force=True. Returns a `Med2sReport` (a DataFrame); print
+    `.summary()` for the compact table. The export (CSV) also has a `weights`
+    column: the weights column name of each run, empty when unweighted.
     """
     if not isinstance(draws_list, (list, tuple)):
         draws_list = [draws_list]
     if labels is not None and len(labels) != len(draws_list):
         raise Med2sError(f"{len(labels)} labels for {len(draws_list)} draws")
-    rows, labs, lev1 = [], [], None
+    rows, labs, lev1, wts = [], [], None, []
     for i, d in enumerate(draws_list):
         df, meta = _load(d)
         _need(df, ["total", "dev_nie", "dev_nde", "pe_total", "pe_dev_nie", "pe_dev_nde", "pe_mom_c1"],
@@ -216,9 +303,10 @@ def med2s_report(draws_list, labels=None, pi: float = 0.0, level: float | None =
             vals["dev_nie"] = vals["dev_nde"] = (np.nan, np.nan, np.nan)
         rows.append(vals["total"] + vals["dev_nie"] + vals["dev_nde"] + (ssh, bd, ident, tdv))
         labs.append(lab)
-    T = pd.DataFrame(rows, index=labs, columns="total total_lo total_hi nie nie_lo nie_hi nde nde_lo nde_hi "
-                     "sshare breakdown identified t_d".split())
-    T.attrs.update(pi=pi, level=lev1)
+        wts.append(meta.get("weights") or "")
+    T = Med2sReport(rows, index=labs, columns="total total_lo total_hi nie nie_lo nie_hi nde nde_lo nde_hi "
+                    "sshare breakdown identified t_d".split())
+    T.attrs.update(pi=pi, level=lev1, force=force, weights=wts)
     if export:
         fmt = lambda a, b, c: f"{a:.3f} [{b:.3f}, {c:.3f}]"
         out = pd.DataFrame({
@@ -229,5 +317,6 @@ def med2s_report(draws_list, labels=None, pi: float = 0.0, level: float | None =
             "t_d": T.t_d.values, "signal": T.sshare.values, "breakdown": T.breakdown.values})
         for c in "total total_lo total_hi nie nie_lo nie_hi nde nde_lo nde_hi identified".split():
             out[c] = T[c].values
+        out["weights"] = wts
         out.to_csv(export, index=False)
     return T

@@ -8,6 +8,10 @@ ATTs and corrected SEs; the placebo grid re-runs med2s with the weights; the
 unit-trend statistic still counts each unit once (its beta and correlation
 are weighted); joint-growth profiles, scores and b's influence are weighted;
 effective G uses weight shares.
+1.1.1: compact display (as Stata med2s_diag 1.1.1): header with obs,
+clusters, units; one short table per test and a one-line verdict. The placebo
+grid shows N, b_pl, t_d, b_adj, NIE (headline window starred); every other
+column stays in `placebo`. Results unchanged.
 """
 from __future__ import annotations
 
@@ -18,6 +22,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+from . import _display as D
 from .estimate import Med2sError, _check_weights, _group_index, _unit_min, _pmom, med2s
 from .firststage import first_stage, hdfe_scores
 
@@ -43,43 +48,76 @@ class Med2sDiag:
     r: dict = field(default_factory=dict)
     placebo: pd.DataFrame | None = None
     tests: tuple = ()
+    info: dict = field(default_factory=dict)     # names and counts for the display
 
     def __getitem__(self, k):
         return self.r[k]
 
     def summary(self) -> str:
-        r = self.r
-        f = lambda v, w=10, d=4: (" " * (w - 1) + ".") if not np.isfinite(v) else f"{v:{w}.{d}f}"
-        L = ["-" * 78, "med2s_diag -- tests: " + " ".join(self.tests), "-" * 78]
+        """The compact display (1.1.1): one short table per test and a
+        one-line verdict. Every value it leaves out is in `r` / `placebo`."""
+        r, i = self.r, self.info
+        L = ["", D.header("med2s diagnostics", "Number of obs", D.fc(i.get("N"))),
+             D.header("Outcome:   " + D.abbrev(i.get("outcome", ""), 32), "Clusters", D.fc(i.get("G"))),
+             D.header("Mediator:  " + D.abbrev(i.get("mediator", ""), 32), "Units", D.fc(i.get("units"))),
+             D.header("Treatment: " + D.abbrev(i.get("treatment", ""), 32),
+                      *(("Weights", D.abbrev(i["weights"], 10)) if i.get("weights") else ()))]
         if "anticipation" in self.tests:
-            L += [f"ANTICIPATION: pre-adoption ATTs over {r['ant_k']:.0f} period(s) ({r['ant_n']:.0f} rows)",
-                  f"  Y  ATT {f(r['ant_total'])}  se {f(r['ant_total_se'])}  p {f(r['ant_total_p'])}",
-                  f"  M  ATT {f(r['ant_a'])}  se {f(r['ant_a_se'])}  p {f(r['ant_a_p'])}",
-                  "  -> ANTICIPATION (either p < 0.025): raise anticipation." if r["ant_flag"] == 1 else
-                  "  -> no pre-adoption shift detected (weak evidence when only M anticipates)."]
+            where = "the anticipation window" if r.get("anticipation", 0) > 0 else "adoption"
+            L += ["", f"Anticipation: ATT in the {r['ant_k']:.0f} period(s) before {where} "
+                      f"({r['ant_n']:.0f} rows)",
+                  D.hline("-"), D.at((14, "|"), (23, "ATT"), (30, "Std err"), (46, "z"), (54, "P>|z|")),
+                  D.hline("+"),
+                  D.trow("Y", [r["ant_total"], r["ant_total_se"], r["ant_total_z"], r["ant_total_p"]],
+                         fmts=["g", "g", "2", "3"]),
+                  D.trow("M", [r["ant_a"], r["ant_a_se"], r["ant_a_z"], r["ant_a_p"]],
+                         fmts=["g", "g", "2", "3"]),
+                  D.hline("-"),
+                  "Pre-adoption shift (p < .025): raise anticipation." if r["ant_flag"] == 1 else
+                  "No shift detected (flag: p < .025); low power: set anticipation generously."]
         if "placebo" in self.tests and self.placebo is not None:
-            L += ["PLACEBO GRID (b_adj should be stable across windows)",
-                  self.placebo.to_string(index=False, float_format=lambda v: f"{v:.4f}")]
+            L += ["", "Placebo grid: b should be stable across windows", D.hline("-"),
+                  f"{'gap':>5}{'k':>5}   |" + "".join(f"{h:>11}" for h in ("N", "b_pl", "t_d", "b_adj", "NIE")),
+                  D.hline("+"),
+                  f"{'treated':>12} |{'':11}  {D.g(i.get('real_b'))}"]
+            for _, p in self.placebo.iterrows():
+                star = "*" if (p.gap == i.get("adjgap") and p.k == i.get("adjk")) else ""
+                L.append(f"{p.gap:5.0f}{p.k:5.0f}{star:<2} |{D.fc(p.N, 11)}  {D.g(p.b_pl)}  "
+                         f"{D.f(p.t_d, 9, 2)}  {D.g(p.b_adj)}  {D.g(p.nie)}")
+            L += [D.hline("-"), "* headline window. b_pl: slope on placebo rows (treated: unadjusted b)."]
         if "trend" in self.tests:
-            L += ["UNIT TRENDS: unit-specific trends in untreated first-stage residuals",
-                  f"  M (gate) F {f(r['trend_m_f'], 8, 3)}  t {f(r['trend_m_t'], 7, 2)}  p {f(r['trend_m_p'])}",
-                  f"  Y        F {f(r['trend_y_f'], 8, 3)}  t {f(r['trend_y_t'], 7, 2)}  p {f(r['trend_y_p'])}",
-                  f"  unit trend slopes Y on M: beta {f(r['trend_slope'])}, corr {f(r['trend_corr'], 6, 3)}",
-                  "  -> UNIT TRENDS IN M (p < 0.05): report as a limitation." if r["trend_flag"] == 1 else
-                  "  -> no unit trends detected in M.",
-                  f"JOINT GROWTH: event-time slopes over {r['growth_ne']:.0f} event times",
-                  f"  a-path         slope {f(r['growth_a_slope'])}  se {f(r['growth_a_se'])}  p {f(r['growth_a_p'])}",
-                  f"  direct effect  slope {f(r['growth_nde_slope'])}  se {f(r['growth_nde_se'])}  p {f(r['growth_nde_p'])}",
-                  ("  -> JOINT GROWTH (both p < 0.05); predicted b bias "
-                   + ("UPWARD" if r["growth_dir"] > 0 else "DOWNWARD") + ".") if r["growth_flag"] == 1 else
-                  "  -> no joint growth detected." if r["growth_flag"] == 0 else
-                  "  -> joint-growth test not computed."]
+            tref = (f"t({r['trend_G'] - 1:.0f}), clustered" if r["trend_ref"] == 1 else
+                    f"F({D.f(r['trend_m_q'], 1, 0).strip()}, {D.f(r['trend_m_dfr'], 1, 0).strip()})")
+            L += ["", f"Unit trends in untreated residuals ({tref})", D.hline("-"),
+                  D.at((14, "|"), (25, "F"), (35, "t"), (42, "P-value")), D.hline("+"),
+                  D.trow("M", [r["trend_m_f"], r["trend_m_t"], r["trend_m_p"]], fmts=["2", "2", "3"]),
+                  D.trow("Y", [r["trend_y_f"], r["trend_y_t"], r["trend_y_p"]], fmts=["2", "2", "3"]),
+                  D.hline("-")]
+            if r["trend_flag"] == 1:
+                L += [f"Unit trends in M (p < .05): b biased toward {D.g3(r['trend_slope'])} "
+                      "(Y-on-M trend slope).", "Report as a limitation."]
+            else:
+                L.append("No unit trends in M (flag: p < .05).")
+            L += ["", f"Joint growth over {D.f(r['growth_ne'], 1, 0).strip()} event times", D.hline("-"),
+                  D.at((14, "|"), (21, "Slope"), (30, "Std err"), (42, "P>|z|")), D.hline("+"),
+                  D.trow("a-path", [r["growth_a_slope"], r["growth_a_se"], r["growth_a_p"]],
+                         fmts=["g", "g", "3"]),
+                  D.trow("direct", [r["growth_nde_slope"], r["growth_nde_se"], r["growth_nde_p"]],
+                         fmts=["g", "g", "3"]),
+                  D.hline("-")]
+            if r["growth_flag"] == 1:
+                L.append("Joint growth (both p < .05): b biased "
+                         + ("upward" if r["growth_dir"] > 0 else "downward") + ". Report as a limitation.")
+            elif r["growth_flag"] == 0:
+                L.append("No joint growth (flag: both p < .05).")
+            else:
+                L.append("Not computed: fewer than 3 event times, or b undefined.")
         if "clusters" in self.tests:
-            L += [f"CLUSTERS: G {r['cl_G']:.0f}, with treated rows {r['cl_G_treated']:.0f}, "
-                  f"units {r['cl_units']:.0f}, effective G {r['cl_G_eff']:.1f}"
-                  + ("" if r["cl_nested"] == 1 else "  (units NOT nested in clusters)")]
-        L.append("-" * 78)
-        return "\n".join(L)
+            L += ["", f"Clusters: {r['cl_G']:.0f} ({r['cl_G_treated']:.0f} with treated rows); "
+                      f"effective {r['cl_G_eff']:.1f}."]
+            if r["cl_nested"] != 1:
+                L.append("Units are not nested in clusters: some unit is in more than one.")
+        return D.fit(L)
 
     def __repr__(self):
         return self.summary()
@@ -272,14 +310,17 @@ def med2s_diag(data: pd.DataFrame, outcome: str, mediator: str, absorb: list[str
         R["ant_flag"] = int(R["ant_total_p"] < 0.025 or R["ant_a_p"] < 0.025)
         R["ant_n"], R["ant_k"] = ant_n, antk
 
-    placebo = None
+    placebo, real_b = None, NAN
     if "placebo" in tests:
-        rows_out = []
+        rows_out, nok = [], 0
         for g in gap:
             for kk in k:
                 try:
                     r = med2s(sub0, outcome, mediator, absorb, treatment, adjust="placebo",
                               adjgap=g, adjk=kk, **mkw).r
+                    nok += 1
+                    if nok == 1:
+                        real_b = r["b_dev_unadj"]     # the treated row of the display
                     rows_out.append((g, kk, r["pl_n"], r["b_pl"], r["b_pl_se"], r["sshare"], r["sig_t"],
                                      r["b_dev"], r["dev_nie"], r["pl_adopt_idx"], r["pl_npre"]))
                 except Med2sError:
@@ -319,7 +360,11 @@ def med2s_diag(data: pd.DataFrame, outcome: str, mediator: str, absorb: list[str
                  cl_hhi=hhi, cl_G_eff=1 / hhi, cl_nested=int(np.all(cmin == cmax)))
 
     R.update(anticipation=anticipation, antic_n=antic_n)
-    return Med2sDiag(r={k: float(v) for k, v in R.items()}, placebo=placebo, tests=tuple(tests))
+    info = dict(N=int(touse.sum()), G=len(np.unique(cl[touse])), units=len(np.unique(unit_codes[touse])),
+                outcome=outcome, mediator=mediator, treatment=treatment, weights=weights,
+                adjgap=adjgap, adjk=adjk, real_b=real_b)
+    return Med2sDiag(r={k: float(v) for k, v in R.items()}, placebo=placebo, tests=tuple(tests),
+                     info=info)
 
 
 def _growth_test(Y, M, uY, uM, D, T, fes, unit_codes, nunits, cl, touse, est, trrows, urows, b_adj,
