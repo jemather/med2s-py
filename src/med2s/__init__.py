@@ -7,6 +7,8 @@ first-stage solver is adapted from did2s by Kyle Butts (MIT).
 table, one-line notes shown only when they apply; every value stays in the
 results). Bootstrap reps whose resampled d <= 0 are undefined, not failures;
 the draws carry `rc`; med2s_ci adds nfail and nundef.
+1.1.2 (Python only; Stata and R 1.1.1 already behave this way): no
+RuntimeWarning when the placebo refit keeps no rows (pl_n 0).
 """
 from .bootstrap import Med2sCI, med2s_ci
 from .diag import Med2sDiag, med2s_diag
@@ -14,6 +16,6 @@ from .estimate import Med2sError, Med2sResult, med2s
 from .firststage import first_stage
 from .sens import Med2sReport, Med2sSens, med2s_report, med2s_sens
 
-__version__ = "1.1.1"
+__version__ = "1.1.2"
 __all__ = ["med2s", "med2s_ci", "med2s_diag", "med2s_sens", "med2s_report", "Med2sResult", "Med2sCI",
            "Med2sDiag", "Med2sSens", "Med2sReport", "Med2sError", "first_stage", "__version__"]

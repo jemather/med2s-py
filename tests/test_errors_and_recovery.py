@@ -52,3 +52,27 @@ def test_errors():
     nonabs.loc[idx, "D"] = 0
     with pytest.raises(Med2sError, match="absorbing"):
         med2s(nonabs, "Y", "M", ["unit", "time"], "D")
+
+
+def test_no_placebo_rows_left_is_silent():
+    """Every treated unit has 4 pre-periods: the default window (gap 1, k 3)
+    leaves one untreated row per unit in the placebo refit, a singleton, so
+    every placebo row is lost (pl_n 0). Stata returns missing readouts with no
+    message; Python 1.1.1 raised RuntimeWarning 'Mean of empty slice'."""
+    import warnings
+    rng = np.random.default_rng(1)
+    N, T = 60, 9
+    unit = np.repeat(np.arange(N), T)
+    time = np.tile(np.arange(1, T + 1), N)
+    D = ((unit < 30) & (time >= 5)).astype(int)
+    M = rng.standard_normal(N)[unit] + .1 * time + D + rng.standard_normal(N * T)
+    Y = .2 * time + .5 * M + D + rng.standard_normal(N * T)
+    df = pd.DataFrame(dict(unit=unit, time=time, D=D, Y=Y, M=M, w=1 + unit % 3))
+    for wt in (None, "w"):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            r = med2s(df, "Y", "M", ["unit", "time"], "D", cluster="unit", weights=wt)
+        assert r["pl_n"] == 0 and r["pl_sing_lost"] == 90 and r["lowsignal"] == 1
+        for k in ("pl_total", "pl_a", "pl_adopt_idx", "pl_npre", "b_pl", "sig_t", "b_dev", "dev_nie"):
+            assert np.isnan(r[k]), k
+        assert np.isfinite(r["total"]) and np.isfinite(r["a"])

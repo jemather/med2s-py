@@ -10,6 +10,9 @@ notes; the placebo readouts left the display (every value stays in `r`).
 With a single cluster the clustered SEs are 0, as Stata (they raised
 ZeroDivisionError, which stopped med2s_ci when a rep drew one treated
 cluster). Estimates unchanged.
+1.1.2: when the placebo refit keeps no rows (pl_n 0) the placebo readouts
+are NaN without a RuntimeWarning ("Mean of empty slice"), as Stata's
+summarize. Values unchanged.
 """
 from __future__ import annotations
 
@@ -172,7 +175,9 @@ def _resid_on(y, X, w=None):
 
 
 def _wmean(v, w=None):
-    """Mean, or weighted mean (summarize [aw])."""
+    """Mean, or weighted mean (summarize [aw]). No rows: NaN, as summarize's r(mean)."""
+    if v.size == 0:
+        return NAN
     return float(v.mean()) if w is None else float(np.sum(w * v) / np.sum(w))
 
 
