@@ -58,7 +58,7 @@ def test_no_placebo_rows_left_is_silent():
     """Every treated unit has 4 pre-periods: the default window (gap 1, k 3)
     leaves one untreated row per unit in the placebo refit, a singleton, so
     every placebo row is lost (pl_n 0). Stata returns missing readouts with no
-    message; Python 1.1.1 raised RuntimeWarning 'Mean of empty slice'."""
+    message; Python before 2026-12-27 raised RuntimeWarning 'Mean of empty slice'."""
     import warnings
     rng = np.random.default_rng(1)
     N, T = 60, 9

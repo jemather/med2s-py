@@ -9,9 +9,9 @@ per replicate with total, a, dev_nie, dev_nde, mom_c1, mom_v1, mom_c0, mom_v0
 columns (level, mediator, adjust). Pass a `Med2sCI` (from `med2s_ci`), a
 DataFrame in that layout, or the path of a CSV written by
 `Med2sCI.save_draws`, by R's `med2s_save_draws`, or exported from a Stata
-draws file. Files with or without the `rc` column (1.1.1) are read alike.
+draws file. Files with or without the `rc` column (1.1.0) are read alike.
 
-1.1.1 (as Stata 1.1.1): compact displays. med2s_sens: 3-line header, one
+1.1.0 (2026-12-16; as Stata): compact displays. med2s_sens: 3-line header, one
 table (share, pi, b_S, NIE and NDE with CIs), breakdown line; the valid-reps
 column became a note shown only when some reps have b_S undefined.
 med2s_report returns a `Med2sReport` (a DataFrame with `summary()`): estimates
@@ -83,7 +83,7 @@ class Med2sSens:
         return self.r.get("breakdown_share", float("nan"))
 
     def summary(self) -> str:
-        """The compact display (1.1.1)."""
+        """The compact display (1.1.0)."""
         r, T = self.r, self.table
         L = ["", D.header("Sensitivity to treatment-induced confounding", "Replications", D.fc(self.reps)),
              D.header("Mediator:  " + D.abbrev(self.mediator, 32),
@@ -218,7 +218,7 @@ def med2s_sens(draws, share=DEFAULT_SHARE, pi=(0,), level: float | None = None,
 
 class Med2sReport(pd.DataFrame):
     """med2s_report's table: a DataFrame (one row per mediator) with a
-    compact `summary()` (1.1.1). Derived frames are plain DataFrames."""
+    compact `summary()` (1.1.0). Derived frames are plain DataFrames."""
 
     @property
     def _constructor(self):

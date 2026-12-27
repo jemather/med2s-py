@@ -5,7 +5,7 @@ of a unit its own unit id (and, when clustering above the unit, its own
 cluster id), and re-runs the whole pipeline: both first stages, the placebo
 first stages and the moments.
 
-1.1.1 (as Stata med2s_ci 1.1.1): a rep whose resampled d = v1 - v0 <= 0 has
+1.1.0 (2026-12-16; as Stata med2s_ci): a rep whose resampled d = v1 - v0 <= 0 has
 b, NIE and NDE undefined (NaN); that is not a failure. A rep in which med2s
 raises an error is a failure. The draws carry `rc` (0 = the rep ran, 1 = it
 failed; failed reps keep every statistic missing); new results `nfail` and
@@ -114,7 +114,7 @@ class Med2sCI:
         out.to_csv(path, index=False)
 
     def summary(self) -> str:
-        """The compact display (1.1.1): header, one table with a valid-reps
+        """The compact display (1.1.0): header, one table with a valid-reps
         column, and one-line notes that appear only when they apply."""
         pe, t, s = self.point, self.table, self.signal
         reps = len(self.draws)

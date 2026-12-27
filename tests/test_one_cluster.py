@@ -1,4 +1,4 @@
-"""One treated cluster (r1, 2026-12-27): every r() scalar of Stata med2s 1.1.1.
+"""One treated cluster (r1, 2026-12-27): every r() scalar of Stata med2s 1.1.0.
 
 A bootstrap draw that picks a single treated cluster is med2s on a panel with
 one treated cluster. Here: the example panel cut to state 1 (treated) and the

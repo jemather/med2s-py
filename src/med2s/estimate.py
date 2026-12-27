@@ -3,19 +3,19 @@
 Every returned quantity keeps the Stata r() name, so results can be compared
 one-to-one with the Stata package.
 
-1.1.0: weights= (a column, constant within unit), as Stata med2s 1.1.0's
-[pweight]/[aweight]; unweighted arithmetic unchanged.
-1.1.1: compact display (as Stata med2s 1.1.1): header, one table, one-line
+1.1.0 (2026-12-14): weights= (a column, constant within unit), as Stata
+med2s 1.1.0's [pweight]/[aweight]; unweighted arithmetic unchanged.
+1.1.0 (2026-12-16): compact display (as Stata med2s): header, one table, one-line
 notes; the placebo readouts left the display (every value stays in `r`).
 With a single cluster the clustered SEs are 0, as Stata (they raised
 ZeroDivisionError, which stopped med2s_ci when a rep drew one treated
 cluster). Estimates unchanged.
-1.1.2: when the placebo refit keeps no rows (pl_n 0) the placebo readouts
+1.1.0 (2026-12-27): when the placebo refit keeps no rows (pl_n 0) the placebo readouts
 are NaN without a RuntimeWarning ("Mean of empty slice"), as Stata's
 summarize. Values unchanged.
-1.1.3: display, as Stata med2s 1.1.2: with no placebo rows left the note
+1.1.0 (2026-12-27): display, as Stata med2s: with no placebo rows left the note
 says so, not "d = v1 - v0 <= 0". Values unchanged.
-1.1.4: every column med2s reads as a number (outcome, mediator, treatment,
+1.1.0 (2026-12-27): every column med2s reads as a number (outcome, mediator, treatment,
 absorb, unitvar, timevar, x, covars, covarsm, weights) must have a numeric
 dtype, as Stata's `varlist numeric`; a string column is refused with an error
 naming it. It was coerced with pd.to_numeric(errors="coerce"): ids with
@@ -41,7 +41,7 @@ class Med2sError(ValueError):
 
 
 def _require_numeric(df, cols):
-    """Refuse non-numeric columns (1.1.4), as Stata's `varlist numeric`.
+    """Refuse non-numeric columns (1.1.0, 2026-12-27), as Stata's `varlist numeric`.
 
     String ids are not converted: coercion turned ids with letters into NaN
     and dropped their rows silently. bool counts as numeric."""
@@ -86,7 +86,7 @@ class Med2sResult:
     def lowsignal(self): return bool(self.r["lowsignal"] == 1)
 
     def summary(self) -> str:
-        """The compact display (1.1.1): header, one table, one-line notes that
+        """The compact display (1.1.0): header, one table, one-line notes that
         appear only when they apply. Every value it leaves out is in `r`."""
         r = self.r
         L = ["", D.header("Mediation, two-stage DiD", "Number of obs", D.fc(r["N"])),
@@ -240,7 +240,7 @@ def _ols(y, X, cl=None, absorbed=0, w=None):
     else:
         S = _cluster_sums(cl, X * we[:, None])
         G = S.shape[0]
-        # 1.1.1: one cluster gives SE 0, as Stata (it raised ZeroDivisionError,
+        # 1.1.0: one cluster gives SE 0, as Stata (it raised ZeroDivisionError,
         # e.g. in a bootstrap rep that drew a single treated cluster)
         if n - K <= 0:
             V = np.full_like(XtX_inv, np.nan)
@@ -311,7 +311,7 @@ def _pmom(uy, um, unit_codes, rows, x=None, cl=None, nose=False, w=None):
                 if G > 1:
                     res["se"] = math.sqrt((g @ g) / sxxn ** 2 * G / (G - 1))
                 elif G == 1:
-                    res["se"] = 0.0     # 1.1.1: as Stata
+                    res["se"] = 0.0     # 1.1.0: as Stata
     return res, rm_full
 
 

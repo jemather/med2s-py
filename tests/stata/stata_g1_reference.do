@@ -3,7 +3,7 @@
 * treated cluster. The example panel cut to state 1 (the only treated state
 * kept) and the never-treated states 31-40: 660 rows, 11 clusters. This is
 * what a bootstrap draw looks like when it picks one treated cluster.
-* Stata 1.1.1 returns every point estimate, b_pl_se 0, sig_se missing.
+* Stata 1.1.0 returns every point estimate, b_pl_se 0, sig_se missing.
 * Run from python/tests/data with the Stata med2s repo on the ado-path:
 *     cd tests/data
 *     stata-mp -b do ../stata/stata_g1_reference.do

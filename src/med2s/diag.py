@@ -3,17 +3,17 @@
 A port of the Stata package's med2s_diag.ado (1.1.0) and the Mata behind it
 (_med2s_att, _med2s_growthes). Every returned scalar keeps its Stata r() name.
 
-1.1.0: weights= (constant within unit), as Stata: did2s-weighted anticipation
+1.1.0 (2026-12-14): weights= (constant within unit), as Stata: did2s-weighted anticipation
 ATTs and corrected SEs; the placebo grid re-runs med2s with the weights; the
 unit-trend statistic still counts each unit once (its beta and correlation
 are weighted); joint-growth profiles, scores and b's influence are weighted;
 effective G uses weight shares.
-1.1.1: compact display (as Stata med2s_diag 1.1.1): header with obs,
+1.1.0 (2026-12-16): compact display (as Stata med2s_diag): header with obs,
 clusters, units; one short table per test and a one-line verdict. The placebo
 grid shows N, b_pl, t_d, b_adj, NIE (headline window starred); every other
 column stays in `placebo`. Results unchanged.
-1.1.4: string columns are refused (outcome, mediator, treatment, absorb,
-unitvar, timevar, x, covars, covarsm, weights), as med2s 1.1.4 and Stata;
+1.1.0 (2026-12-27): string columns are refused (outcome, mediator, treatment,
+absorb, unitvar, timevar, x, covars, covarsm, weights), as med2s and Stata;
 they were coerced to NaN and their rows dropped silently.
 """
 from __future__ import annotations
@@ -57,7 +57,7 @@ class Med2sDiag:
         return self.r[k]
 
     def summary(self) -> str:
-        """The compact display (1.1.1): one short table per test and a
+        """The compact display (1.1.0): one short table per test and a
         one-line verdict. Every value it leaves out is in `r` / `placebo`."""
         r, i = self.r, self.info
         L = ["", D.header("med2s diagnostics", "Number of obs", D.fc(i.get("N"))),

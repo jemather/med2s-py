@@ -1,4 +1,4 @@
-"""1.1.1: per-rep status in the bootstrap (rc, nundef, nfail) and the compact
+"""1.1.0: per-rep status in the bootstrap (rc, nundef, nfail) and the compact
 displays. A rep whose resampled d <= 0 runs with b undefined (not a failure);
 a rep in which med2s raises an error fails (rc = 1, every statistic missing)."""
 import numpy as np

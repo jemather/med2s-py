@@ -1,4 +1,4 @@
-"""Text helpers for the compact, estimation-table-style output (1.1.1).
+"""Text helpers for the compact, estimation-table-style output (1.1.0).
 
 They mirror the Stata package's display conventions (_med2s_trow): a
 right-aligned label, a vertical rule, then each value in an 11-wide column in

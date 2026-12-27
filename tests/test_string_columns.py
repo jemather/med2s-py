@@ -1,4 +1,4 @@
-"""1.1.4: string columns are refused, not coerced (they became NaN and their rows were dropped)."""
+"""1.1.0 (2026-12-27): string columns are refused, not coerced (they became NaN and their rows were dropped)."""
 import numpy as np
 import pandas as pd
 import pytest
