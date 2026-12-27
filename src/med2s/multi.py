@@ -3,7 +3,7 @@
 Prototype r2, 2026-12-18 (branch multimed; not part of any release). Design:
 /srv/med2s/notes/multimediator_design.md. With one mediator every number equals
 med2s() 1.1.0.
-r3 (2026-12-27): numeric columns required, as med2s() since 1.1.4: a string column is refused
+r3 (2026-12-27): display says "prototype" (no revision). Numeric columns required, as med2s() since 1.1.4: a string column is refused
 with an error naming it instead of being coerced to NaN (rows silently dropped).
 r2: med2s_multi_ci, a cluster bootstrap with percentile intervals (estimates unchanged).
 r1: 2026-12-16, first version.
@@ -50,7 +50,7 @@ class Med2sMultiResult:
 
     def summary(self) -> str:
         K = len(self.mediators)
-        L = [f"med2s (multiple mediators, prototype r1): K = {K}, N = {int(self.r['N'])}, "
+        L = [f"med2s (multiple mediators, prototype): K = {K}, N = {int(self.r['N'])}, "
              f"treated rows {int(self.r['ntreat'])}, adjust({self.adjust})"
              + (f", weights {self.weights}" if self.weights else "")]
         L.append(f"  total {self.r['total']:.6g}   NIE {self.r['nie']:.6g}   NDE {self.r['nde']:.6g}")
