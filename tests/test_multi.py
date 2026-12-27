@@ -210,3 +210,16 @@ def test_clustered_dgp_shape():
     first = dk[dk.D == 1].groupby("unit")["time"].min().rename("f").reset_index().merge(
         dk[["unit", "cl"]].drop_duplicates(), on="unit")
     assert (first.groupby("cl")["f"].nunique() == 1).all()
+
+
+def test_string_columns_refused(two):
+    """As med2s() since 1.1.4: a string column is refused, not coerced to NaN."""
+    df, _ = two
+    df = df.copy()
+    df["M2s"] = df["M2"].astype(str)
+    df.loc[df.index[:5], "M2s"] = "n/a"
+    with pytest.raises(Exception, match="M2s is not numeric"):
+        med2s_multi(df, "Y", ["M1", "M2s"], ["unit", "time"], "D", cluster="unit")
+    df["cls"] = "c" + df["unit"].astype(str)          # a string cluster is still fine
+    r = med2s_multi(df, "Y", ["M1", "M2"], ["unit", "time"], "D", cluster="cls")
+    assert np.isfinite(r.r["nie"])
