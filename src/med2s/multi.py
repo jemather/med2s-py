@@ -3,6 +3,8 @@
 Prototype r2, 2026-12-18 (branch multimed; not part of any release). Design:
 /srv/med2s/notes/multimediator_design.md. With one mediator every number equals
 med2s() 1.1.0.
+r3 (2026-12-27): numeric columns required, as med2s() since 1.1.4: a string column is refused
+with an error naming it instead of being coerced to NaN (rows silently dropped).
 r2: med2s_multi_ci, a cluster bootstrap with percentile intervals (estimates unchanged).
 r1: 2026-12-16, first version.
 
@@ -30,7 +32,7 @@ import numpy as np
 import pandas as pd
 
 from .estimate import (Med2sError, _check_weights, _demean_within, _group_index, _isnum, _ols,
-                       _resid_on, _unit_min, _wmean, _cluster_sums)
+                       _require_numeric, _resid_on, _unit_min, _wmean, _cluster_sums)
 from .firststage import first_stage
 
 NAN = float("nan")
@@ -140,6 +142,8 @@ def med2s_multi(data: pd.DataFrame, outcome: str, mediators: list[str], absorb: 
     warnings = []
 
     df = data
+    _require_numeric(df, [outcome, *mediators, treatment, *absorb, unitvar, timevar,
+                          *(x or []), *(covars or []), *(covarsm or []), weights])
     num = lambda c: pd.to_numeric(df[c], errors="coerce").to_numpy(float)
     Y, D = num(outcome), num(treatment)
     Ms = [num(m) for m in mediators]
