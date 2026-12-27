@@ -76,3 +76,4 @@ def test_no_placebo_rows_left_is_silent():
         for k in ("pl_total", "pl_a", "pl_adopt_idx", "pl_npre", "b_pl", "sig_t", "b_dev", "dev_nie"):
             assert np.isnan(r[k]), k
         assert np.isfinite(r["total"]) and np.isfinite(r["a"])
+        assert "no placebo rows left" in r.summary() and "<= 0" not in r.summary()

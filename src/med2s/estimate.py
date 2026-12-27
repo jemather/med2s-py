@@ -13,6 +13,8 @@ cluster). Estimates unchanged.
 1.1.2: when the placebo refit keeps no rows (pl_n 0) the placebo readouts
 are NaN without a RuntimeWarning ("Mean of empty slice"), as Stata's
 summarize. Values unchanged.
+1.1.3: display, as Stata med2s 1.1.2: with no placebo rows left the note
+says so, not "d = v1 - v0 <= 0". Values unchanged.
 """
 from __future__ import annotations
 
@@ -85,7 +87,8 @@ class Med2sResult:
             L.append(f"Placebo-adjusted b (gap {r['adjgap']:.0f}, k {r['adjk']:.0f}). "
                      f"t_d = {D.f(r['sig_t'], 4, 2).strip()}. Inference: med2s_ci.")
             if not _isnum(r["b_dev"]):
-                L.append("b-path undefined (d = v1 - v0 <= 0): NIE and NDE are not identified.")
+                L.append("b-path undefined (no placebo rows left): NIE and NDE are not identified." if r["pl_n"] == 0 else
+                         "b-path undefined (d = v1 - v0 <= 0): NIE and NDE are not identified.")
             elif r["lowsignal"] == 1:
                 why = []
                 if np.isfinite(sigc) and (not _isnum(r["sig_t"]) or r["sig_t"] < sigc):
