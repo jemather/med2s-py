@@ -67,14 +67,16 @@ class Med2sMultiResult:
         return self.summary()
 
 
-def _mmom(uy, UM, unit_codes, rows, Xs=None, w=None):
+def _mmom(uy, UM, unit_codes, rows, Xs=None, w=None, return_ry=False):
     """Within-unit moments of (uy, UM) on `rows`, as _pmom: c = R'W ry/df, S = R'W R/df.
-    Returns (c, S, df, R) with R the n x K residualized mediators, or Nones."""
+    Returns (c, S, df, R) with R the n x K residualized mediators, or Nones; with
+    return_ry also ry, the residualized outcome (for the influence of b)."""
     n = int(rows.sum())
     K = UM.shape[1]
     nx = 0 if Xs is None else Xs.shape[1]
+    none = (None, None, NAN, None) + ((None,) if return_ry else ())
     if n == 0:
-        return None, None, NAN, None
+        return none
     wr = None if w is None else w[rows]
     if Xs is None:
         (ry, R), nunits = _demean_within(unit_codes, rows, uy, UM, w=w)
@@ -92,8 +94,8 @@ def _mmom(uy, UM, unit_codes, rows, Xs=None, w=None):
         unit_w = np.bincount(inv, weights=wr) / np.bincount(inv)
         dfw = Wsum - float(unit_w.sum()) - nx * Wsum / n
     if not (dfr > 0 and dfw > 0):
-        return None, None, NAN, None
-    return sxy / dfw, sxx / dfw, float(dfw), R
+        return none
+    return (sxy / dfw, sxx / dfw, float(dfw), R) + ((ry,) if return_ry else ())
 
 
 def _quad_se(R1, R0, df1, df0, u, w1, w0, c1, c0):
