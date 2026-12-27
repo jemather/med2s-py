@@ -12,6 +12,9 @@ effective G uses weight shares.
 clusters, units; one short table per test and a one-line verdict. The placebo
 grid shows N, b_pl, t_d, b_adj, NIE (headline window starred); every other
 column stays in `placebo`. Results unchanged.
+1.1.4: string columns are refused (outcome, mediator, treatment, absorb,
+unitvar, timevar, x, covars, covarsm, weights), as med2s 1.1.4 and Stata;
+they were coerced to NaN and their rows dropped silently.
 """
 from __future__ import annotations
 
@@ -23,7 +26,7 @@ import pandas as pd
 from scipy import stats
 
 from . import _display as D
-from .estimate import Med2sError, _check_weights, _group_index, _unit_min, _pmom, med2s
+from .estimate import Med2sError, _check_weights, _require_numeric, _group_index, _unit_min, _pmom, med2s
 from .firststage import first_stage, hdfe_scores
 
 NAN = float("nan")
@@ -256,6 +259,8 @@ def med2s_diag(data: pd.DataFrame, outcome: str, mediator: str, absorb: list[str
         raise Med2sError("med2s_diag needs timevar (absorb has no second term)")
     covarsm = covars if covarsm is None else covarsm
     df = data
+    _require_numeric(df, [outcome, mediator, treatment, *absorb, unitvar, timevar,
+                          *(x or []), *(covars or []), *(covarsm or []), weights])
     num = lambda c: pd.to_numeric(df[c], errors="coerce").to_numpy(float)
     Y, M, D = num(outcome), num(mediator), num(treatment)
     fes = [num(c) for c in absorb]

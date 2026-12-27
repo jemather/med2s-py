@@ -15,6 +15,12 @@ are NaN without a RuntimeWarning ("Mean of empty slice"), as Stata's
 summarize. Values unchanged.
 1.1.3: display, as Stata med2s 1.1.2: with no placebo rows left the note
 says so, not "d = v1 - v0 <= 0". Values unchanged.
+1.1.4: every column med2s reads as a number (outcome, mediator, treatment,
+absorb, unitvar, timevar, x, covars, covarsm, weights) must have a numeric
+dtype, as Stata's `varlist numeric`; a string column is refused with an error
+naming it. It was coerced with pd.to_numeric(errors="coerce"): ids with
+letters became NaN and their rows were dropped without a word. cluster may
+still be a string. Values on numeric data unchanged.
 """
 from __future__ import annotations
 
@@ -32,6 +38,21 @@ NAN = float("nan")
 
 class Med2sError(ValueError):
     """Invalid input or an estimator that cannot run on this sample."""
+
+
+def _require_numeric(df, cols):
+    """Refuse non-numeric columns (1.1.4), as Stata's `varlist numeric`.
+
+    String ids are not converted: coercion turned ids with letters into NaN
+    and dropped their rows silently. bool counts as numeric."""
+    for c in dict.fromkeys(c for c in cols if c is not None):
+        if c not in df.columns:
+            raise Med2sError(f"variable {c} not found")
+        if not pd.api.types.is_numeric_dtype(df[c]):
+            raise Med2sError(
+                f"variable {c} is not numeric (dtype {df[c].dtype}); med2s does not convert "
+                f"strings. Encode it as numbers first, e.g. with pd.factorize "
+                f"(cluster= may be a string)")
 
 
 @dataclass
@@ -387,6 +408,8 @@ def med2s(data: pd.DataFrame, outcome: str, mediator: str, absorb: list[str], tr
     warnings = []
 
     df = data
+    _require_numeric(df, [outcome, mediator, treatment, *absorb, unitvar, timevar,
+                          *(x or []), *(covars or []), *(covarsm or []), weights])
     n = len(df)
     num = lambda c: pd.to_numeric(df[c], errors="coerce").to_numpy(float)
     Y, M, D = num(outcome), num(mediator), num(treatment)
