@@ -223,3 +223,21 @@ def test_string_columns_refused(two):
     df["cls"] = "c" + df["unit"].astype(str)          # a string cluster is still fine
     r = med2s_multi(df, "Y", ["M1", "M2"], ["unit", "time"], "D", cluster="cls")
     assert np.isfinite(r.r["nie"])
+
+
+def test_dgp_problems_off_is_unchanged():
+    """multi_dgp r4: with every MM6 problem at 0 the panel and truths are identical to r3's."""
+    a, ta = simulate(units=60, seed=9, rho_eta=0.3, h=0.2)
+    b_, tb = simulate(units=60, seed=9, rho_eta=0.3, h=0.2, trend2=0.0, antic2=0.0, gdelta2=0.0,
+                      gtau=0.0, kappa=0.0)
+    pd.testing.assert_frame_equal(a, b_)
+    assert ta["nie"] == tb["nie"] and ta["nde"] == tb["nde"]
+
+
+def test_dgp_growth_truth():
+    """With growth, a2 and the NDE truths are the treated-row means of the shift and the direct effect."""
+    df, t = simulate(units=3000, seed=4, gdelta2=0.1, gtau=0.15, sd_eta=(0.0, 0.0), sd_n=0.0)
+    first = df[df.D == 1].groupby("unit")["time"].transform("min")
+    ev = (df.loc[df.D == 1, "time"] - first).mean()
+    assert df.notna().all().all()
+    assert abs(t["a"][1] - (0.6 + 0.1 * ev)) < 1e-12 and abs(t["nde"] - (0.5 + 0.15 * ev)) < 1e-12
