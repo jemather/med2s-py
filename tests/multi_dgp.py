@@ -1,6 +1,7 @@
 """Two-or-more-mediator panels for the multi-mediator prototype (tests and simulations).
 
-r4, 2026-12-27, branch multimed. r4: simulate() takes M2-only problems for MM6 (trend2, antic2,
+r5, 2026-12-27, branch multimed. r5: a treatment-created confounder for MM7 (conf_lam, conf_mu);
+off by default, and then every draw is unchanged. r4: simulate() takes M2-only problems for MM6 (trend2, antic2,
 gdelta2, gtau, kappa); with all of them 0 every draw is unchanged from r3, and the truths are
 then the same. r3: simulate_clustered (adoption by cluster, cluster x period
 shocks, exact treated count); simulate() unchanged. r2: rho = 1 allowed (exactly proportional draws); draws for
@@ -29,7 +30,7 @@ def _corr_normal(rng, n, sds, rho):
 def simulate(units=200, periods=16, b=(0.8, 0.5), beta=(0.2, -0.3), delta=(1.0, 0.6),
              sd_eta=(1.0, 1.0), rho_eta=0.0, sd_n=1.0, rho_n=0.0, h=0.0, tau=0.5, sd_e=1.0,
              never=0.3, cohorts=(5, 14), seed=1, trend2=0.0, antic2=0.0, gdelta2=0.0, gtau=0.0,
-             kappa=0.0):
+             kappa=0.0, conf_lam=None, conf_mu=0.0):
     """M2-only problems (MM6), all off by default:
     trend2   unit-specific linear trend in M2, slope sd trend2 (Y does not respond to it)
     antic2   M2's shift starts one period early at antic2 * delta_2 (and Y responds via b2)
@@ -37,6 +38,10 @@ def simulate(units=200, periods=16, b=(0.8, 0.5), beta=(0.2, -0.3), delta=(1.0, 
     gtau     the direct effect grows by gtau per period of event time (joint growth with gdelta2)
     kappa    N2 += kappa * eta_1 on treated rows: M1's induced shift correlated with M2's
              ordinary variation (breaks assumption (i), section 1.3)
+    conf_lam, conf_mu  a confounder W ~ N(0, 1) created by treatment (treated rows only):
+             M_k += conf_lam[k] W (part of M, so it transmits through b: med2s_sens's pi = 0
+             regime) and Y += conf_mu W directly. True kappa_k = conf_lam[k] * conf_mu
+             (returned as truth["kappa"]).
     Truths are then computed over treated rows: a_k = mean induced shift, NDE = mean direct
     effect, NIE = a'b."""
     rng = np.random.default_rng(seed)
@@ -69,6 +74,14 @@ def simulate(units=200, periods=16, b=(0.8, 0.5), beta=(0.2, -0.3), delta=(1.0, 
                 + S @ b + N @ beta + rng.normal(0, sd_e, n))
     if K > 1 and trend2:
         out["M2"] = out["M2"] + rng.normal(0, trend2, units)[unit - 1] * (time - (periods + 1) / 2)
+    kap = np.zeros(K)
+    if conf_lam is not None and (np.any(np.asarray(conf_lam) != 0) or conf_mu):
+        lam = np.asarray(conf_lam, float)
+        W = rng.normal(0, 1, n) * D
+        for k in range(K):
+            out[f"M{k + 1}"] = out[f"M{k + 1}"] + lam[k] * W
+        out["Y"] = out["Y"] + (lam @ b) * W + conf_mu * W
+        kap = lam * conf_mu
     a = delta.copy()
     if K > 1 and h:
         a[1] += h * delta[0]
@@ -77,7 +90,7 @@ def simulate(units=200, periods=16, b=(0.8, 0.5), beta=(0.2, -0.3), delta=(1.0, 
         mev = float(ev[D == 1].mean())        # mean event time over treated rows
         a[1] += gdelta2 * mev
         nde = tau + gtau * mev
-    truth = dict(b=b, a=a, nie_k=a * b, nie=float(a @ b), nde=nde)
+    truth = dict(b=b, a=a, nie_k=a * b, nie=float(a @ b), nde=nde, kappa=kap)
     return pd.DataFrame(out), truth
 
 

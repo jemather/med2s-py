@@ -1,0 +1,246 @@
+"""med2s_multi_sens: sensitivity to treatment-induced confounding with several mediators
+(PROTOTYPE).
+
+r1, 2026-12-27, chat 1802f1b7 (branch multimed; not part of any release). Design:
+/srv/med2s/notes/multimediator_design.md section 18.1; Ted's decisions 2026-12-27: covariance
+share per mediator, pi = 0 only.
+
+Model (med2s_sens's, in vectors). Treatment creates a confounder C on treated rows: C_M (a
+K-vector) in the mediators, C_Y in Y, uncorrelated with S and N. kappa = cov(C_M, C_Y). With
+pi = 0 (every mediator causal: C's part of M transmits to Y like any other variation)
+
+    b(share) = (V1 - V0)^-1 (c1 - c0 - kappa),   kappa_k = share_k * (c1 - c0)_k,pe
+
+kappa is held fixed in absolute terms across the draws, as in med2s_sens. A draw has a b
+only when V1 - V0 is positive definite and every v1_k > 0 (with one mediator: v1 > 0 and
+v1 - v0 > 0, med2s_sens's rule). With one mediator every number equals med2s_sens(pi = 0).
+
+Reported:
+  table       along a common share (every share_k equal): b_k, NIE_k, NIE and NDE at the
+              point estimate, percentile intervals of NIE, NDE and each NIE_k
+  breakdown   joint: the smallest common share at which the NIE interval contains 0 (as
+              med2s_sens: bisection on [0, 1]; at a common share of 1, b = 0 at the point
+              estimate);
+              per mediator k: the smallest share_k (others 0) at which NIE_k's contains 0.
+              With correlated mediators share_k = 1 does not make b_k 0 (the joint
+              regression still gives M_k part of the others' covariance, through the
+              off-diagonal of (V1 - V0)^-1), so b_k can cross 0 and come back: the search
+              scans [0, 1] in steps of .01 and bisects the first bracket. With one mediator
+              it equals the joint breakdown.
+  grid2       K = 2 only, optional: NIE interval over share_1 x share_2
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import numpy as np
+import pandas as pd
+
+from .bootstrap import stata_pctile
+from .estimate import Med2sError
+
+NAN = float("nan")
+DEFAULT_SHARE = (0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1)
+
+
+def _mats(df, K):
+    """(dV, dc, a, total, v1diag) per draw from the draws' moment columns."""
+    B = len(df)
+    S1, S0 = np.zeros((B, K, K)), np.zeros((B, K, K))
+    for j in range(K):
+        for l in range(j, K):
+            for nm, M in (("S1", S1), ("S0", S0)):
+                v = df[f"{nm}_{j + 1}{l + 1}"].to_numpy(float)
+                M[:, j, l] = v
+                M[:, l, j] = v
+    c1 = np.column_stack([df[f"c1_{j + 1}"].to_numpy(float) for j in range(K)])
+    c0 = np.column_stack([df[f"c0_{j + 1}"].to_numpy(float) for j in range(K)])
+    a = np.column_stack([df[f"a{j + 1}"].to_numpy(float) for j in range(K)])
+    return S1 - S0, c1 - c0, a, df["total"].to_numpy(float), np.diagonal(S1, axis1=1, axis2=2)
+
+
+@dataclass
+class Med2sMultiSens:
+    mediators: list
+    table: pd.DataFrame
+    breakdown: pd.DataFrame | None
+    r: dict
+    grid2: pd.DataFrame | None = None
+    reps: int = 0
+    notes: dict = field(default_factory=dict)
+
+    def summary(self) -> str:
+        r, T, K = self.r, self.table, len(self.mediators)
+        L = [f"Sensitivity to treatment-induced confounding, {K} mediators (prototype); "
+             f"{self.reps} replications, pi = 0"]
+        if r["lowsignal"] == 1:
+            L.append("Not identified at the point estimate (joint flag): grid for reference only.")
+        cih = f"[{r['level']:g}% CI]"
+        L.append(f"{'share':>6} |{'NIE':>9}{cih:>20}{'NDE':>9}{cih:>20}")
+        for _, t in T.iterrows():
+            L.append(f"{t.share:6.2f} |{t.nie:9.4g}  [{t.nie_lo:8.4g},{t.nie_hi:8.4g}]"
+                     f"{t.nde:9.4g}  [{t.nde_lo:8.4g},{t.nde_hi:8.4g}]")
+        if self.breakdown is not None:
+            for _, b in self.breakdown.iterrows():
+                note = self.notes.get(b.what, "")
+                L.append(f"Breakdown share, {b.what}: {b.share:.4f}" + (f" ({note})" if note else "")
+                         + ("  [not monotone in share]" if b.nonmonotone == 1 else ""))
+        return "\n".join(L)
+
+    def __repr__(self):
+        return self.summary()
+
+
+def _eval(dV, dc, a, tot, v1, kappa, lo, hi):
+    """Intervals at one confounding vector kappa (K,)."""
+    B, K = dc.shape
+    ok = np.all(np.isfinite(dc), axis=1) & np.all(np.isfinite(a), axis=1) & np.isfinite(tot) & \
+        np.all(v1 > 0, axis=1) & np.all(np.isfinite(dV.reshape(B, -1)), axis=1)
+    b = np.full((B, K), np.nan)
+    if ok.any():
+        dVo = dV[ok]
+        lam = np.linalg.eigvalsh((dVo + np.transpose(dVo, (0, 2, 1))) / 2)
+        pd_ = (lam[:, 0] > 0) & (lam[:, 0] > 1e-10 * np.maximum(lam[:, -1], 0))
+        idx = np.flatnonzero(ok)[pd_]
+        if len(idx):
+            b[idx] = np.linalg.solve(dV[idx], (dc[idx] - kappa)[:, :, None])[:, :, 0]
+    niek = a * b
+    nie = niek.sum(axis=1)
+    nie[~np.all(np.isfinite(b), axis=1)] = np.nan
+    nde = tot - nie
+    nv = int(np.isfinite(nie).sum())
+    out = dict(nv=nv, nie_lo=NAN, nie_hi=NAN, nde_lo=NAN, nde_hi=NAN, inc0=NAN)
+    for j in range(K):
+        out[f"nie{j + 1}_lo"] = out[f"nie{j + 1}_hi"] = NAN
+        out[f"inc0_{j + 1}"] = NAN
+    if nv > 1:
+        out.update(nie_lo=stata_pctile(nie, lo), nie_hi=stata_pctile(nie, hi),
+                   nde_lo=stata_pctile(nde, lo), nde_hi=stata_pctile(nde, hi))
+        out["inc0"] = float(out["nie_lo"] <= 0 and out["nie_hi"] >= 0)
+        for j in range(K):
+            l_, h_ = stata_pctile(niek[:, j], lo), stata_pctile(niek[:, j], hi)
+            out[f"nie{j + 1}_lo"], out[f"nie{j + 1}_hi"] = l_, h_
+            out[f"inc0_{j + 1}"] = float(l_ <= 0 and h_ >= 0)
+    return out
+
+
+def _search(f, tolerance):
+    """Smallest s in [0, 1] with f(s) == 1 (CI includes 0), by bisection, as med2s_sens."""
+    e0 = f(0.0)
+    if not np.isfinite(e0):
+        return NAN, "undefined (too few valid draws)"
+    if e0 == 1:
+        return 0.0, "the unadjusted-for-confounding CI already includes 0"
+    if f(1.0) != 1:
+        return NAN, "CI excludes 0 even at share 1 (check the draws)"
+    a0, a1 = 0.0, 1.0
+    while a1 - a0 > tolerance:
+        m = (a0 + a1) / 2
+        if f(m) == 1:
+            a1 = m
+        else:
+            a0 = m
+    return a1, ""
+
+
+def _scan_search(f, tolerance, step=0.01):
+    """Smallest s in [0, 1] with f(s) == 1: scan, then bisect the first bracket."""
+    grid = np.round(np.arange(0, 1 + step / 2, step), 10)
+    prev = None
+    for g in grid:
+        v = f(float(g))
+        if not np.isfinite(v):
+            return NAN, "undefined (too few valid draws)"
+        if v == 1:
+            if prev is None:
+                return 0.0, "the unadjusted-for-confounding CI already includes 0"
+            a0, a1 = prev, float(g)
+            while a1 - a0 > tolerance:
+                m = (a0 + a1) / 2
+                if f(m) == 1:
+                    a1 = m
+                else:
+                    a0 = m
+            return a1, ""
+        prev = float(g)
+    return NAN, "CI excludes 0 for every share in [0, 1]"
+
+
+def med2s_multi_sens(ci: dict, share=DEFAULT_SHARE, level: float = 95, tolerance: float = 0.0005,
+                     nobreakdown: bool = False, force: bool = False, grid2=None) -> Med2sMultiSens:
+    """Sensitivity of the NIE and each NIE_k to treatment-induced confounding, from
+    med2s_multi_ci's result (nothing is refit). pi = 0 only (Ted, 2026-12-27)."""
+    point, df = ci["point"], ci["draws"]
+    if point.adjust != "placebo":
+        raise Med2sError("med2s_multi_sens: needs adjust='placebo'")
+    mediators = point.mediators
+    K = len(mediators)
+    need = [f"c1_{j + 1}" for j in range(K)] + ["total"]
+    if any(c not in df for c in need):
+        raise Med2sError("med2s_multi_sens: draws have no moments (use med2s_multi_ci r4 or later)")
+    lo, hi = (100 - level) / 2, 100 - (100 - level) / 2
+    dV, dc, a, tot, v1 = _mats(df, K)
+    dVpe = point.v["S1"] - point.v["S0"]
+    dcpe = point.v["c1"] - point.v["c0"]
+    ape, tpe = point.v["a"], point.r["total"]
+    if not (np.all(np.isfinite(dVpe)) and np.linalg.eigvalsh((dVpe + dVpe.T) / 2)[0] > 0):
+        raise Med2sError("med2s_multi_sens: the point-estimate b is undefined (V1 - V0 not positive definite)")
+    lowsig = int(point.r["lowsignal"] == 1)
+
+    def at(s):                              # s: K-vector of shares
+        return _eval(dV, dc, a, tot, v1, np.asarray(s, float) * dcpe, lo, hi)
+
+    rows = []
+    for s in share:
+        e = at(np.full(K, s))
+        b_pt = np.linalg.solve(dVpe, dcpe * (1 - s))
+        niek = ape * b_pt
+        row = dict(share=s, nie=float(niek.sum()), nie_lo=e["nie_lo"], nie_hi=e["nie_hi"],
+                   nde=tpe - float(niek.sum()), nde_lo=e["nde_lo"], nde_hi=e["nde_hi"],
+                   nvalid=e["nv"], ci_has0=e["inc0"])
+        for j in range(K):
+            row.update({f"b{j + 1}": b_pt[j], f"nie{j + 1}": niek[j], f"nie{j + 1}_lo": e[f"nie{j + 1}_lo"],
+                        f"nie{j + 1}_hi": e[f"nie{j + 1}_hi"], f"ci{j + 1}_has0": e[f"inc0_{j + 1}"]})
+        rows.append(row)
+    T = pd.DataFrame(rows)
+    b_pe = np.linalg.solve(dVpe, dcpe)
+    r = dict(nie_pe=float(ape @ b_pe), total_pe=tpe, level=level, lowsignal=lowsig,
+             **{f"b{j + 1}_pe": b_pe[j] for j in range(K)}, **{f"a{j + 1}_pe": ape[j] for j in range(K)})
+
+    BD, notes = None, {}
+    dobd = (not nobreakdown) and (not lowsig or force)
+    if dobd:
+        bds = []
+        bd, note = _search(lambda s: at(np.full(K, s))["inc0"], tolerance)
+        bds.append(("joint NIE (common share)", bd, _nonmono(T.share, T.ci_has0, bd, tolerance)))
+        notes["joint NIE (common share)"] = note
+        for j in range(K):
+            what = f"NIE_{j + 1} {mediators[j]} (share_{j + 1}; others 0)"
+            if K == 1:                                    # the same search, by definition
+                bd, note = bds[0][1], notes["joint NIE (common share)"]
+            else:
+                def f(s, j=j):
+                    v = np.zeros(K)
+                    v[j] = s
+                    return at(v)[f"inc0_{j + 1}"]
+                bd, note = _scan_search(f, tolerance)
+            bds.append((what, bd, 0))
+            notes[what] = note
+        BD = pd.DataFrame(bds, columns=["what", "share", "nonmonotone"])
+        r["breakdown_share"] = float(BD.share.iloc[0])
+        for j in range(K):
+            r[f"breakdown_share{j + 1}"] = float(BD.share.iloc[j + 1])
+    G2 = None
+    if grid2 is not None and K == 2:
+        G2 = pd.DataFrame([dict(share1=s1, share2=s2, **{k: v for k, v in at([s1, s2]).items()
+                                                            if k in ("nie_lo", "nie_hi", "inc0", "nv")})
+                           for s1 in grid2 for s2 in grid2])
+    return Med2sMultiSens(mediators=mediators, table=T, breakdown=BD, r=r, grid2=G2, reps=len(df), notes=notes)
+
+
+def _nonmono(shares, has0, bd, tol):
+    if not np.isfinite(bd):
+        return 0
+    s, h = np.asarray(shares, float), np.asarray(has0, float)
+    ok = np.isfinite(h)
+    return int(np.any(ok & (s >= 0) & (s < bd - tol) & (h == 1)) or np.any(ok & (s > bd + tol) & (h == 0)))
