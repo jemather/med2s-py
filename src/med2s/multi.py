@@ -3,6 +3,8 @@
 Prototype r2, 2026-12-18 (branch multimed; not part of any release). Design:
 /srv/med2s/notes/multimediator_design.md. With one mediator every number equals
 med2s() 1.1.0.
+r4 (2026-12-27): med2s_multi_ci's draws also hold the moments per replicate (c1_k, c0_k,
+S1_jl, S0_jl), for med2s_multi_sens. Estimates unchanged.
 r3 (2026-12-27): display says "prototype" (no revision). Numeric columns required, as med2s() since 1.1.4: a string column is refused
 with an error naming it instead of being coerced to NaN (rows silently dropped).
 r2: med2s_multi_ci, a cluster bootstrap with percentile intervals (estimates unchanged).
@@ -348,9 +350,21 @@ def _boot_frame(df, cl_codes, unit_codes, groups, pick, unitvar, clname):
 
 def _boot_row(res):
     row = {s: res.r[s] for s in BOOT_STATS}
+    row["total"] = res.r["total"]
     for s in BOOT_VSTATS:
-        for j, val in enumerate(res.v[s if s != "nie" else "nie"]):
+        for j, val in enumerate(res.v[s]):
             row[f"{s}{j + 1}"] = val
+    # r4: the moments, for med2s_multi_sens (c1_k, c0_k; S1_jl, S0_jl for j <= l)
+    K = len(res.v["a"])
+    for nm in ("c1", "c0"):
+        v = res.v.get(nm)
+        for j in range(K):
+            row[f"{nm}_{j + 1}"] = float(v[j]) if v is not None else NAN
+    for nm in ("S1", "S0"):
+        M = res.v.get(nm)
+        for j in range(K):
+            for l in range(j, K):
+                row[f"{nm}_{j + 1}{l + 1}"] = float(M[j, l]) if M is not None else NAN
     return row
 
 
