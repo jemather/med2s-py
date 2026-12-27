@@ -157,3 +157,56 @@ def test_boot_random_reps_run(two):
     assert len(out["draws"]) == 20 and "error" not in out["draws"]
     ci = out["ci"].set_index("stat")
     assert np.all(ci["lo"] <= ci["hi"])
+
+
+# ---------------------------------------------------------------- clusters above units (r3)
+
+from multi_dgp import simulate_clustered  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def clus():
+    return simulate_clustered(clusters=12, per_cluster=6, seed=21)
+
+
+def test_boot_clustered_identity(clus):
+    """Clusters above units: drawing every cluster once reproduces the point estimate."""
+    df, _ = clus
+    G = df["cl"].nunique()
+    out = med2s_multi_ci(df, "Y", ["M1", "M2"], ["unit", "time"], "D", cluster="cl",
+                         _picks=[np.arange(G)])
+    d, p = out["draws"].iloc[0], out["point"]
+    assert _same(d["total"], p.r["total"], 1e-11) and _same(d["nie"], p.r["nie"], 1e-11)
+    for j in range(2):
+        assert _same(d[f"b{j+1}"], p.v["b"][j], 1e-11)
+
+
+def test_boot_clustered_duplicates_equal_weights(clus):
+    """Clusters above units: a draw with repeated clusters equals the estimate with each unit
+    weighted by its cluster's count; every unit of a repeated cluster becomes its own unit."""
+    df, _ = clus
+    df = df.copy()
+    G = df["cl"].nunique()
+    pick = np.random.default_rng(4).integers(0, G, G)
+    cnt = np.bincount(pick, minlength=G)
+    codes = pd.factorize(df["cl"])[0]
+    df["w"] = cnt[codes].astype(float)
+    out = med2s_multi_ci(df, "Y", ["M1", "M2"], ["unit", "time"], "D", cluster="cl", _picks=[pick])
+    d = out["draws"].iloc[0]
+    rw = med2s_multi(df, "Y", ["M1", "M2"], ["unit", "time"], "D", cluster="cl", weights="w")
+    assert _same(d["total"], rw.r["total"], 1e-9) and _same(d["nie"], rw.r["nie"], 1e-9)
+    for j in range(2):
+        assert _same(d[f"b{j+1}"], rw.v["b"][j], 1e-9) and _same(d[f"a{j+1}"], rw.v["a"][j], 1e-9)
+
+
+def test_clustered_dgp_shape():
+    df, _ = simulate_clustered(clusters=50, per_cluster=1, periods=28, n_treated=18, cohorts=(8, 24), seed=2)
+    assert df["unit"].nunique() == 50 and df.groupby("cl")["D"].max().sum() == 18
+    assert (df.groupby("cl")["unit"].nunique() == 1).all()
+    dk, _ = simulate_clustered(clusters=50, sizes="skewed", seed=3)
+    s = dk.groupby("cl")["unit"].nunique()
+    assert s.min() >= 1 and s.max() > 5 * s.median()
+    # adoption is by cluster: every unit of a cluster shares the first treated period
+    first = dk[dk.D == 1].groupby("unit")["time"].min().rename("f").reset_index().merge(
+        dk[["unit", "cl"]].drop_duplicates(), on="unit")
+    assert (first.groupby("cl")["f"].nunique() == 1).all()

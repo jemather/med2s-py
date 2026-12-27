@@ -1,6 +1,7 @@
 """Two-or-more-mediator panels for the multi-mediator prototype (tests and simulations).
 
-r2, 2026-12-16, branch multimed. r2: rho = 1 allowed (exactly proportional draws); draws for
+r3, 2026-12-27, branch multimed. r3: simulate_clustered (adoption by cluster, cluster x period
+shocks, exact treated count); simulate() unchanged. r2: rho = 1 allowed (exactly proportional draws); draws for
 rho < 1 unchanged from r1. Design: /srv/med2s/notes/multimediator_design.md section 6.1.
 
     M_k = alpha_ik + gamma_tk + S_k + N_k
@@ -50,4 +51,54 @@ def simulate(units=200, periods=16, b=(0.8, 0.5), beta=(0.2, -0.3), delta=(1.0, 
     if K > 1 and h:
         a[1] += h * delta[0]
     truth = dict(b=b, a=a, nie_k=a * b, nie=float(a @ b), nde=tau)
+    return pd.DataFrame(out), truth
+
+
+def simulate_clustered(clusters=50, per_cluster=10, sizes="equal", periods=16, b=(0.8, 0.5),
+                       beta=(0.2, -0.3), delta=(1.0, 0.6), sd_eta=None, rho_eta=0.5, sd_n=1.0,
+                       rho_n=0.5, tau=0.5, sd_e=1.0, sd_cl=0.5, never=0.3, n_treated=None,
+                       cohorts=(5, 14), seed=1):
+    """As simulate(), with units nested in clusters (design note section 6.2, MM4).
+
+    Adoption is drawn per cluster (cohort in `cohorts`, never-treated with probability
+    `never`, or exactly `n_treated` treated clusters). Cluster x period shocks, sd `sd_cl`,
+    independent across Y and every mediator, hit every unit of the cluster. sizes "equal":
+    per_cluster units each; "skewed": sizes proportional to 1/rank (Zipf), at least 1, total
+    about clusters * per_cluster. Column `cl` is the cluster.
+    """
+    rng = np.random.default_rng(seed)
+    K = len(b)
+    b, beta, delta = (np.asarray(v, float) for v in (b, beta, delta))
+    sd_eta = (1.0,) * K if sd_eta is None else sd_eta
+    if sizes == "equal":
+        size = np.full(clusters, per_cluster)
+    else:
+        z = 1.0 / np.arange(1, clusters + 1)
+        size = np.maximum(1, np.round(z / z.sum() * clusters * per_cluster)).astype(int)
+        rng.shuffle(size)
+    cl_of_unit = np.repeat(np.arange(clusters), size)
+    units = len(cl_of_unit)
+    first_cl = rng.integers(cohorts[0], cohorts[1] + 1, clusters).astype(float)
+    if n_treated is None:
+        first_cl[rng.random(clusters) < never] = np.inf
+    else:
+        first_cl[rng.permutation(clusters)[n_treated:]] = np.inf
+    unit = np.repeat(np.arange(1, units + 1), periods)
+    time = np.tile(np.arange(1, periods + 1), units)
+    cl = cl_of_unit[unit - 1]
+    n = len(unit)
+    D = (time >= first_cl[cl]).astype(int)
+    eta = _corr_normal(rng, n, sd_eta, rho_eta)
+    S = D[:, None] * (delta[None, :] + eta)
+    N = _corr_normal(rng, n, [sd_n] * K, rho_n)
+    out = dict(unit=unit, time=time, cl=cl + 1, D=D)
+    for k in range(K):
+        shock = rng.normal(0, sd_cl, (clusters, periods))[cl, time - 1]
+        out[f"M{k + 1}"] = (rng.normal(0, 1, units)[unit - 1] + rng.normal(0, 1, periods)[time - 1]
+                            + S[:, k] + N[:, k] + shock)
+    shock = rng.normal(0, sd_cl, (clusters, periods))[cl, time - 1]
+    out["Y"] = (rng.normal(0, 1, units)[unit - 1] + rng.normal(0, 1, periods)[time - 1] + D * tau
+                + S @ b + N @ beta + shock + rng.normal(0, sd_e, n))
+    truth = dict(b=b, a=delta.copy(), nie_k=delta * b, nie=float(delta @ b), nde=tau,
+                 total=tau + float(delta @ b))
     return pd.DataFrame(out), truth
