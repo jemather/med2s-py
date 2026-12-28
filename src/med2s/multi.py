@@ -3,6 +3,10 @@
 Prototype r2, 2026-12-18 (branch multimed; not part of any release). Design:
 /srv/med2s/notes/multimediator_design.md. With one mediator every number equals
 med2s() 1.1.0.
+r5 (2026-12-28): the unadjusted joint b-path is missing (every mediator, and the
+unadjusted NIE built on it) when the treated within-unit design is rank-deficient,
+e.g. an exactly collinear pair; before, least squares returned an arbitrary split.
+Estimates on full-rank designs unchanged.
 r4 (2026-12-27): med2s_multi_ci's draws also hold the moments per replicate (c1_k, c0_k,
 S1_jl, S0_jl), for med2s_multi_sens. Estimates unchanged.
 r3 (2026-12-27): display says "prototype" (no revision). Numeric columns required, as med2s() since 1.1.4: a string column is refused
@@ -237,8 +241,14 @@ def med2s_multi(data: pd.DataFrame, outcome: str, mediators: list[str], absorb: 
     else:
         (ry, RM, xd), nu_tr = _demean_within(unit_codes, tr, uY, UM, Xs, w=Wt)
         Xw = np.column_stack([RM, xd])
-    bw, sew = _ols(ry, Xw, clv_tr, absorbed=nu_tr, w=wtr)
-    b_unadj, b_unadj_se = bw[:K].astype(float), sew[:K].astype(float)
+    # r5: a rank-deficient design (e.g. M2 = 2 M1 + c) does not identify the per-mediator
+    # slopes; they are missing, as is everything built on them (Stata's areg would omit a
+    # mediator and report 0, least squares a minimum-norm split; Ted, 2026-12-28)
+    if Xw.shape[0] > 0 and np.linalg.matrix_rank(Xw) == Xw.shape[1]:
+        bw, sew = _ols(ry, Xw, clv_tr, absorbed=nu_tr, w=wtr)
+        b_unadj, b_unadj_se = bw[:K].astype(float), sew[:K].astype(float)
+    else:
+        b_unadj, b_unadj_se = np.full(K, NAN), np.full(K, NAN)
 
     r = dict(N=Nest, ntreat=ntreat, total=TOT, anticipation=anticipation, antic_n=antic_n,
              adjgap=adjgap, adjk=adjk, sigcrit=sigc, unid_n=unid,

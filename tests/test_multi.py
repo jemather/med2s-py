@@ -110,6 +110,11 @@ def test_collinear_pair_not_inverted(two):
     r = med2s_multi(df, "Y", ["M1", "M3"], ["unit", "time"], "D", cluster="unit")
     assert r.r["pd"] == 0 and r.r["lowsignal"] == 1
     assert np.all(np.isnan(r.v["b"])) and np.isnan(r.r["nie"])
+    # r5: the unadjusted per-mediator slopes are not identified either: missing
+    assert np.all(np.isnan(r.v["b_unadj"])) and np.all(np.isnan(r.v["b_unadj_se"]))
+    assert np.isnan(r.r["nie_unadj"]) and np.isnan(r.r["nde_unadj"])
+    rn = med2s_multi(df, "Y", ["M1", "M3"], ["unit", "time"], "D", cluster="unit", adjust="none")
+    assert np.all(np.isnan(rn.v["b"])) and np.isnan(rn.r["nie"]) and np.isfinite(rn.r["total"])
 
 
 # ---------------------------------------------------------------- bootstrap isolation (r2)
