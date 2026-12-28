@@ -309,9 +309,10 @@ def test_time_invariant_x_is_omitted_not_fatal(data_dir):
     for s in ("b_unadj", "b_unadj_se"):
         assert np.allclose(m2.v[s], m2n.v[s], rtol=1e-12, atol=0)
     # Stata 18 areg on this panel (stata-multimed, 2026-12-28): K = 1 b_dev_se and
-    # K = 2 b_dev_unadj_se_k with x(xti) adjust(none). (med2s() itself still counts the
-    # absorbed column in N - K: 0.0312808729, a separate bug on main.)
+    # K = 2 b_dev_unadj_se_k with x(xti) adjust(none). med2s() gives the same since the
+    # 1.1.0 fix on main (49d99dd; it counted the absorbed column: 0.0312808729).
     assert abs(m1.v["b_unadj_se"][0] - 0.0312576933365495968) < 1e-13
+    assert abs(r1.r["b_dev_se"] - 0.0312576933365495968) < 1e-13
     assert np.allclose(m2.v["b_unadj_se"], [0.0344428406151829972, 0.0397479012084318018], rtol=1e-12)
 
 
