@@ -246,3 +246,35 @@ def test_dgp_growth_truth():
     ev = (df.loc[df.D == 1, "time"] - first).mean()
     assert df.notna().all().all()
     assert abs(t["a"][1] - (0.6 + 0.1 * ev)) < 1e-12 and abs(t["nde"] - (0.5 + 0.15 * ev)) < 1e-12
+
+
+# ---------------------------------------------------------------- Stata's med2s_ci (r5)
+
+def test_stata_med2s_ci_replay(data_dir):
+    """Stata's med2s_ci with three mediators (stata_multi_bootstrap_draws.do): replaying its
+    bsample draws gives the same draws, and the same percentile intervals and SEs."""
+    df = pd.read_csv(data_dir / "mm3.csv")
+    dr = pd.read_csv(data_dir / "mm_stata_bs_draws.csv")
+    st = pd.read_csv(data_dir / "mm_stata_bs_stats.csv")
+    ci = pd.read_csv(data_dir / "mm_stata_bs_ci.csv").set_index("name")
+    codes, labels = pd.factorize(df["state"])
+    pos = {int(lab): i for i, lab in enumerate(labels)}
+    picks = [np.array([pos[int(s)] for s in g.sort_values("k")["state"]])
+             for _, g in dr.groupby("rep")]
+    out = med2s_multi_ci(df, "Y", ["M1", "M2", "M3"], ["unit", "time"], "D", cluster="state",
+                         _picks=picks)
+    name = {"dev_nie": "nie", "dev_nde": "nde"}
+    for k in (1, 2, 3):
+        name.update({f"a_{k}": f"a{k}", f"b_dev_{k}": f"b{k}", f"dev_nie_{k}": f"nie{k}",
+                     f"lowsignal_{k}": f"lowsignal{k}"})
+    bad = []
+    for _, row in st[st["name"] != "rc"].iterrows():
+        py = float(out["draws"].iloc[int(row["rep"]) - 1][name.get(row["name"], row["name"])])
+        if not _same(float(row["value"]), py, 1e-10):
+            bad.append((row["rep"], row["name"], row["value"], py))
+    assert not bad, bad[:10]
+    pci = out["ci"].set_index("stat")
+    for s, r in ci.iterrows():
+        p = pci.loc[name.get(s, s)]
+        for a, b in (("lo", "lo"), ("hi", "hi"), ("bse", "se"), ("nv", "reps")):
+            assert _same(float(r[a]), float(p[b]), 1e-10), (s, a, r[a], p[b])
