@@ -11,6 +11,9 @@ raises an error is a failure. The draws carry `rc` (0 = the rep ran, 1 = it
 failed; failed reps keep every statistic missing); new results `nfail` and
 `nundef`. Compact display; progress dots, x marking a batch with a failed
 rep. Estimates and intervals unchanged.
+1.1.0 (2026-12-28): rows with a missing unit id are left out of the resampling, as the
+point estimate and Stata's med2s_ci leave them out; with cluster above the unit they were
+all resampled as one unit (id 0). Unchanged when every row has a unit id.
 """
 from __future__ import annotations
 
@@ -204,6 +207,9 @@ def med2s_ci(data: pd.DataFrame, outcome: str, mediator: str, absorb: list[str],
     if version in ("levels", "both"):
         stats += ["b_lev", "lev_nde", "lev_nie"]
     keep = data[cluster].notna() & (data[cluster].astype(str).str.len() > 0)
+    # 1.1.0 (2026-12-28): rows without a unit id are outside the point estimate; left
+    # in, _resample's ngroup() gave them all unit 0 (as Stata, which marks them out)
+    keep &= data[unitvar].notna()
     df = data.loc[keep].reset_index(drop=True)
     # clusters in the sample (display): rows with every variable med2s needs
     need = [outcome, mediator, treatment] + list(absorb) + list(kw.get("x") or [])

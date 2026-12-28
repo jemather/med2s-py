@@ -21,6 +21,11 @@ dtype, as Stata's `varlist numeric`; a string column is refused with an error
 naming it. It was coerced with pd.to_numeric(errors="coerce"): ids with
 letters became NaN and their rows were dropped without a word. cluster may
 still be a string. Values on numeric data unchanged.
+1.1.0 (2026-12-28): the within b-path's regression omits an x() column that adds no rank
+(e.g. constant within unit, so absorbed by the unit effect), as Stata's areg; it was kept
+and counted in N - K, so b_dev_se under adjust='none' was slightly off (tests/data p4,
+x constant within unit, cluster state: .0248832012 against Stata's .0248753701).
+Coefficients unchanged.
 """
 from __future__ import annotations
 
@@ -210,6 +215,22 @@ def _cluster_sums(cl, s):
     if s.ndim == 1:
         return np.bincount(inv, weights=s)
     return np.column_stack([np.bincount(inv, weights=s[:, j]) for j in range(s.shape[1])])
+
+
+def _rank_cols(X, scale, tol=1e-9):
+    """Columns of X to keep, in order, as areg's omission rule (1.1.0, 2026-12-28): a
+    column is kept if it adds rank to the ones kept before it, relative to `scale` (its
+    norm before the within-unit demeaning). Column 0 is always kept."""
+    keep, Q = [0], X[:, :1] / max(np.linalg.norm(X[:, 0]), 1e-300)
+    for j in range(1, X.shape[1]):
+        x = X[:, j]
+        r = x - Q @ (Q.T @ x)
+        r = r - Q @ (Q.T @ r)
+        nr = np.linalg.norm(r)
+        if scale[j] > 0 and nr > tol * scale[j]:
+            keep.append(j)
+            Q = np.column_stack([Q, r / nr])
+    return keep
 
 
 def _ols(y, X, cl=None, absorbed=0, w=None):
@@ -509,6 +530,12 @@ def med2s(data: pd.DataFrame, outcome: str, mediator: str, absorb: list[str], tr
     else:
         (ry, rmv, xd), nu_tr = _demean_within(unit_codes, tr, uY, uM, Xs, w=Wt)
         Xw = np.column_stack([rmv, xd])
+    # 1.1.0 (2026-12-28): an x() column that adds no rank (constant within unit, so
+    # absorbed: ~1e-16 after demeaning) is omitted, as areg omits it; it stayed in
+    # N - K. Column 0 (the mediator) is always kept, as before.
+    if Xs is not None:
+        raw = np.column_stack([uM[tr], Xs[tr]])
+        Xw = Xw[:, _rank_cols(Xw, np.linalg.norm(raw, axis=0))]
     # areg: K = regressors + constant + (levels - 1)
     bw, sew = _ols(ry, Xw, clv_tr, absorbed=nu_tr, w=wtr)
     bdev = float(bw[0])
