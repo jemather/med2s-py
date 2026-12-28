@@ -250,19 +250,30 @@ def test_dgp_growth_truth():
 
 # ---------------------------------------------------------------- Stata's med2s_ci (r5)
 
-def test_stata_med2s_ci_replay(data_dir):
-    """Stata's med2s_ci with three mediators (stata_multi_bootstrap_draws.do): replaying its
-    bsample draws gives the same draws, and the same percentile intervals and SEs."""
-    df = pd.read_csv(data_dir / "mm3.csv")
-    dr = pd.read_csv(data_dir / "mm_stata_bs_draws.csv")
-    st = pd.read_csv(data_dir / "mm_stata_bs_stats.csv")
-    ci = pd.read_csv(data_dir / "mm_stata_bs_ci.csv").set_index("name")
+STATA_RUNS = {"mm": ("mm3", ["M1", "M2", "M3"], None), "mm2w": ("mm2", ["M1", "M2"], "wt")}
+
+
+def stata_replay(data_dir, pfx):
+    """med2s_multi_ci on the bsample draws of Stata's med2s_ci run `pfx`
+    (stata_multi_bootstrap_draws.do)."""
+    panel, meds, w = STATA_RUNS[pfx]
+    df = pd.read_csv(data_dir / f"{panel}.csv")
+    dr = pd.read_csv(data_dir / f"{pfx}_stata_bs_draws.csv")
     codes, labels = pd.factorize(df["state"])
     pos = {int(lab): i for i, lab in enumerate(labels)}
     picks = [np.array([pos[int(s)] for s in g.sort_values("k")["state"]])
              for _, g in dr.groupby("rep")]
-    out = med2s_multi_ci(df, "Y", ["M1", "M2", "M3"], ["unit", "time"], "D", cluster="state",
-                         _picks=picks)
+    return med2s_multi_ci(df, "Y", meds, ["unit", "time"], "D", cluster="state", weights=w,
+                          _picks=picks)
+
+
+@pytest.mark.parametrize("pfx", list(STATA_RUNS))
+def test_stata_med2s_ci_replay(data_dir, pfx):
+    """Stata's med2s_ci with several mediators (stata_multi_bootstrap_draws.do; mm3, and mm2
+    weighted): replaying its bsample draws gives the same draws, intervals and SEs."""
+    st = pd.read_csv(data_dir / f"{pfx}_stata_bs_stats.csv")
+    ci = pd.read_csv(data_dir / f"{pfx}_stata_bs_ci.csv").set_index("name")
+    out = stata_replay(data_dir, pfx)
     name = {"dev_nie": "nie", "dev_nde": "nde"}
     for k in (1, 2, 3):
         name.update({f"a_{k}": f"a{k}", f"b_dev_{k}": f"b{k}", f"dev_nie_{k}": f"nie{k}",

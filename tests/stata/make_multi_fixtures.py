@@ -1,6 +1,8 @@
 """Reference values from the Python multi-mediator prototype, for the Stata and R ports.
 
-r2, 2026-12-28, branch multimed (chat 60827d72). r2: med2s_multi_diag values (mm_diag.csv,
+r3, 2026-12-28, branch multimed (chat 60827d72). r3: med2s_multi_sens and med2s_multi_report on
+Stata's own med2s_ci draws, replayed (mm_sens_*.csv, mm_report.csv; needs the files of
+stata_multi_bootstrap_draws.do). r2: med2s_multi_diag values (mm_diag.csv,
 mm_diag_placebo.csv). r1: point estimates and bootstrap draws. Python is the reference for this work
 (CLAUDE.md: Python primary for new features); Stata and R tests read these files.
 
@@ -21,6 +23,11 @@ Writes to tests/data/:
     mm_diag.csv                   med2s_multi_diag: panel, spec, weighted, name, value
                                   (DIAG_SPECS; names as in Med2sMultiDiag.r)
     mm_diag_placebo.csv           its placebo grid: panel, spec, weighted, row, col, value
+    mm_sens_table.csv             med2s_multi_sens on the replayed Stata draws of each run of
+                                  stata_multi_bootstrap_draws.do (mm: mm3; mm2w: mm2
+                                  weighted): run, row, col, value
+    mm_sens_r.csv                 its scalars: run, name, value
+    mm_report.csv                 med2s_multi_report of both runs (one table): row, col, value
 
 Names: scalars as in Med2sMultiResult.r (total, nie, nde, sig_lam, ...); per-mediator values
 with the mediator's position appended (a1, b2, nie_k1, sig_t3, ...); moments c1_1, c0_2, S1_12,
@@ -189,7 +196,35 @@ def main():
         f.write("panel,spec,weighted,row,col,value\n")
         for r in prows:
             f.write(",".join(map(str, r)) + "\n")
-    print(f"wrote {len(rows)} point values; {BS_REPS} draws per panel; {len(drows)} diag values")
+    # med2s_multi_sens / report on Stata's med2s_ci draws, replayed
+    from test_multi import stata_replay, STATA_RUNS
+    from med2s.multisens import med2s_multi_sens, med2s_multi_report
+    cis, srows, rrows = [], [], []
+    for pfx in STATA_RUNS:
+        ci = stata_replay(DATA, pfx)
+        cis.append(ci)
+        sn = med2s_multi_sens(ci)
+        for ri, row in enumerate(sn.table.itertuples(index=False), start=1):
+            for col, v in row._asdict().items():
+                srows.append((pfx, ri, col, fmt(v)))
+        for k, v in sn.r.items():
+            rrows.append((pfx, k, fmt(v)))
+    with open(DATA / "mm_sens_table.csv", "w") as f:
+        f.write("run,row,col,value\n")
+        for r in srows:
+            f.write(",".join(map(str, r)) + "\n")
+    with open(DATA / "mm_sens_r.csv", "w") as f:
+        f.write("run,name,value\n")
+        for r in rrows:
+            f.write(",".join(map(str, r)) + "\n")
+    rep = med2s_multi_report(cis)
+    with open(DATA / "mm_report.csv", "w") as f:
+        f.write("row,col,value\n")
+        for ri, (_, t) in enumerate(rep.iterrows(), start=1):
+            for col, v in t.items():
+                f.write(f"{ri},{col},{fmt(v)}\n")
+    print(f"wrote {len(rows)} point values; {BS_REPS} draws per panel; {len(drows)} diag values; "
+          f"{len(srows)} sens values")
 
 
 if __name__ == "__main__":
