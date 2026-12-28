@@ -3,6 +3,11 @@
 Prototype r2, 2026-12-18 (branch multimed; not part of any release). Design:
 /srv/med2s/notes/multimediator_design.md. With one mediator every number equals
 med2s() 1.1.0.
+r6 (2026-12-28): review fixes. An x() column that adds no rank to the unadjusted b-path
+design (e.g. constant within unit) is omitted, as areg does, instead of making every b
+missing; only collinear mediators do. med2s_multi_ci: rows with a missing unit id are left
+out of the resampling (they were put into fake units); any error in a replicate counts as
+a failed rep (nfail), apart from undefined (S1 - S0 not positive definite) reps.
 r5 (2026-12-28): the unadjusted joint b-path is missing (every mediator, and the
 unadjusted NIE built on it) when the treated within-unit design is rank-deficient,
 e.g. an exactly collinear pair; before, least squares returned an arbitrary split.
@@ -102,6 +107,25 @@ def _mmom(uy, UM, unit_codes, rows, Xs=None, w=None, return_ry=False):
     if not (dfr > 0 and dfw > 0):
         return none
     return (sxy / dfw, sxx / dfw, float(dfw), R) + ((ry,) if return_ry else ())
+
+
+def _rank_cols(X, K, scale, tol=1e-9):
+    """Columns of X to keep, in order, as areg's omission rule: a column is kept if it adds
+    rank to the ones kept before it, relative to `scale` (each column's norm before the
+    within-unit demeaning, so a column the unit effect absorbs, ~1e-16 after it, is
+    omitted). None if a mediator column (the first K) adds none."""
+    keep, Q = [], np.zeros((X.shape[0], 0))
+    for j in range(X.shape[1]):
+        x = X[:, j]
+        nx = scale[j]
+        r = x - Q @ (Q.T @ x) if Q.shape[1] else x
+        r = r - Q @ (Q.T @ r) if Q.shape[1] else r
+        if nx > 0 and np.linalg.norm(r) > tol * nx:
+            keep.append(j)
+            Q = np.column_stack([Q, r / np.linalg.norm(r)])
+        elif j < K:
+            return None
+    return keep
 
 
 def _quad_se(R1, R0, df1, df0, u, w1, w0, c1, c0):
@@ -244,8 +268,13 @@ def med2s_multi(data: pd.DataFrame, outcome: str, mediators: list[str], absorb: 
     # r5: a rank-deficient design (e.g. M2 = 2 M1 + c) does not identify the per-mediator
     # slopes; they are missing, as is everything built on them (Stata's areg would omit a
     # mediator and report 0, least squares a minimum-norm split; Ted, 2026-12-28)
-    if Xw.shape[0] > 0 and np.linalg.matrix_rank(Xw) == Xw.shape[1]:
-        bw, sew = _ols(ry, Xw, clv_tr, absorbed=nu_tr, w=wtr)
+    # r6: only the mediator columns decide; an x() column that adds no rank (constant
+    # within unit, so absorbed, or collinear with earlier columns) is left out, as areg
+    # omits it (before, it made every b missing)
+    raw = UM[tr] if Xs is None else np.column_stack([UM[tr], Xs[tr]])
+    keep = _rank_cols(Xw, K, np.linalg.norm(raw, axis=0)) if Xw.shape[0] > 0 else None
+    if keep is not None:
+        bw, sew = _ols(ry, Xw[:, keep], clv_tr, absorbed=nu_tr, w=wtr)
         b_unadj, b_unadj_se = bw[:K].astype(float), sew[:K].astype(float)
     else:
         b_unadj, b_unadj_se = np.full(K, NAN), np.full(K, NAN)
@@ -388,14 +417,20 @@ def med2s_multi_ci(data: pd.DataFrame, outcome: str, mediators: list[str], absor
     positive definite has no b; it is counted (`undefined`) and left out of the b and NIE
     percentiles, as med2s_ci leaves out missing draws. `_picks` (tests only): a list of
     cluster-index arrays to use instead of random draws.
-    Returns dict(point=Med2sMultiResult, draws=DataFrame, ci=DataFrame, undefined=int).
+    Returns dict(point=Med2sMultiResult, draws=DataFrame, ci=DataFrame, undefined=int,
+    nfail=int).
     """
     from .bootstrap import stata_pctile
     point = med2s_multi(data, outcome, mediators, absorb, treatment, cluster=cluster, **kw)
     unitvar = kw.get("unitvar") or list(absorb)[0]
-    df = data.reset_index(drop=True)
-    unit_codes = pd.factorize(df[unitvar])[0]
     clcol = cluster or unitvar
+    # r6: rows without a unit (or cluster) id are outside every estimate; left in, they
+    # were resampled into a fake unit (factorize gives -1)
+    ok = data[unitvar].notna() & data[clcol].notna()
+    if not pd.api.types.is_numeric_dtype(data[clcol]):
+        ok &= data[clcol].astype(str).str.len() > 0
+    df = data[ok].reset_index(drop=True)
+    unit_codes = pd.factorize(df[unitvar])[0]
     cl_codes = pd.factorize(df[clcol])[0]
     G = cl_codes.max() + 1
     order = np.argsort(cl_codes, kind="stable")
@@ -410,8 +445,8 @@ def med2s_multi_ci(data: pd.DataFrame, outcome: str, mediators: list[str], absor
         try:
             rb = med2s_multi(bdf, outcome, mediators, absorb, treatment, cluster=clname, **kw)
             rows.append(_boot_row(rb))
-        except Med2sError as e:
-            rows.append({"error": str(e)[:200]})
+        except Exception as e:                   # r6: any error is a failed rep, as med2s_ci
+            rows.append({"error": f"{type(e).__name__}: {e}"[:200]})
     draws = pd.DataFrame(rows)
     lo, hi = (100 - level) / 2, 100 - (100 - level) / 2
     K = len(mediators)
@@ -421,7 +456,14 @@ def med2s_multi_ci(data: pd.DataFrame, outcome: str, mediators: list[str], absor
     for nm in names:
         x = draws[nm].to_numpy(float) if nm in draws else np.array([])
         ok = x[np.isfinite(x)]
-        ci.append(dict(stat=nm, estimate=pt[nm], lo=stata_pctile(ok, lo), hi=stata_pctile(ok, hi),
+        many = len(ok) > 1                       # r6: as med2s_ci, an interval needs 2+ draws
+        ci.append(dict(stat=nm, estimate=pt[nm], lo=stata_pctile(ok, lo) if many else NAN,
+                       hi=stata_pctile(ok, hi) if many else NAN,
                        reps=len(ok), se=float(ok.std(ddof=1)) if len(ok) > 1 else NAN))
-    undefined = int((draws.get("pd", pd.Series(dtype=float)) != 1).sum()) if point.adjust == "placebo" else 0
-    return dict(point=point, draws=draws, ci=pd.DataFrame(ci), undefined=undefined)
+    # r6: failed reps (nfail) are counted apart from undefined ones, as med2s_ci and the
+    # Stata/R ports (undefined used to include the failures)
+    nfail = int(draws["error"].notna().sum()) if "error" in draws else 0
+    pdv = draws["pd"] if "pd" in draws else pd.Series(np.nan, index=draws.index)
+    failed = draws["error"].notna() if "error" in draws else pd.Series(False, index=draws.index)
+    undefined = int((~failed & (pdv != 1)).sum()) if point.adjust == "placebo" else 0
+    return dict(point=point, draws=draws, ci=pd.DataFrame(ci), undefined=undefined, nfail=nfail)

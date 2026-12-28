@@ -68,9 +68,11 @@ def test_permutation(ci2):
     same = lambda x, y: (np.isnan(x) and np.isnan(y)) or x == y
     assert same(a.r["breakdown_share"], b.r["breakdown_share"])
     assert same(a.r["breakdown_share1"], b.r["breakdown_share2"]) and same(a.r["breakdown_share2"], b.r["breakdown_share1"])
-    assert a.notes == {k.replace("NIE_1 M2", "x").replace("NIE_2 M1", "NIE_1 M1").replace("x", "NIE_2 M2")
-                       .replace("share_1;", "s1;").replace("share_2;", "share_1;").replace("s1;", "share_2;"): v
-                       for k, v in b.notes.items()} or True
+    # notes keyed by mediator name (the positions swap); this assert ended in "or True"
+    # before the 2026-12-28 review, so it could not fail
+    byname = lambda n: {(k.split()[1] if k.startswith("NIE_") else k): v for k, v in n.items()}
+    assert byname(a.notes) == byname(b.notes) and len(a.notes) == 3
+    assert list(a.breakdown.nonmonotone[1:]) == list(b.breakdown.nonmonotone[1:][::-1])
 
 
 def test_grid2_and_refusals(ci2):
@@ -160,3 +162,54 @@ def test_report_not_identified(ci2):
     assert list(T.identified) == [1, 1, 0] and np.isnan(T.nie.iloc[2]) and "drop, re-estimate" in T.summary()
     T = med2s_multi_report([flagged], force=True)
     assert T.identified.sum() == 3 and np.isfinite(T.nie.iloc[0])
+
+
+# ---------------------------------------------------------------- review fixes (r3, 2026-12-28)
+
+def test_scan_search_nonmonotone():
+    """nonmonotone: the interval excludes 0 again on the point estimate's side above the
+    breakdown. Crossing 0 (excluding it on the other side) is not flagged."""
+    from med2s.multisens import _scan_search
+
+    def band(lo, hi, after):                      # contains 0 on [lo, hi); side `after` above
+        return lambda s: (1.0, 0.0) if lo <= s < hi else ((0.0, 1.0) if s < lo else (0.0, after))
+    bd, note, nm = _scan_search(band(0.305, 0.6, 1.0), 0.0005, sign0=1.0)
+    assert abs(bd - 0.305) < 0.0006 and note == "" and nm == 1      # back above 0
+    bd, note, nm = _scan_search(band(0.305, 0.6, -1.0), 0.0005, sign0=1.0)
+    assert abs(bd - 0.305) < 0.0006 and nm == 0                     # crossed 0: not flagged
+    bd, note, nm = _scan_search(band(0.0, 2, 1.0), 0.0005, sign0=1.0)
+    assert bd == 0 and nm == 0
+    bd, note, nm = _scan_search(band(5, 6, 1.0), 0.0005, sign0=1.0)
+    assert np.isnan(bd) and "every share" in note
+    # a missing value after the first bracket does not make it undefined; before it does
+    f = lambda s: float("nan") if s > 0.8 else float(s >= 0.3)
+    assert abs(_scan_search(f, 0.0005)[0] - 0.3) < 0.0006
+    f = lambda s: float("nan") if s < 0.1 else float(s >= 0.3)
+    assert "undefined" in _scan_search(f, 0.0005)[1]
+
+
+def test_fixture_draws_cross_zero_not_nonmonotone(data_dir):
+    """On Stata's replayed draws every per-mediator interval goes + -> contains 0 -> -
+    (b_k crosses 0 before share_k = 1): a crossing, so nonmonotone stays 0."""
+    from test_multi import stata_replay
+    for pfx in ("mm", "mm2w"):
+        s = med2s_multi_sens(stata_replay(data_dir, pfx))
+        assert (s.breakdown.nonmonotone == 0).all()
+
+
+def test_point_without_moments_is_an_error(ci2):
+    """No moments at the point estimate: a Med2sError (was a KeyError), so
+    med2s_multi_report(force=True) reports the model instead of crashing."""
+    import copy
+    from med2s.estimate import Med2sError
+    from med2s.multisens import med2s_multi_report
+    ci, _ = ci2
+    bad = dict(ci)
+    bad["point"] = copy.deepcopy(ci["point"])
+    for k in ("S1", "S0", "c1", "c0"):
+        bad["point"].v.pop(k, None)
+    bad["point"].r["pd"] = float("nan")
+    with pytest.raises(Med2sError, match="undefined"):
+        med2s_multi_sens(bad)
+    T = med2s_multi_report([bad], force=True)
+    assert np.isnan(T["breakdown"].iloc[0])

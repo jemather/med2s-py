@@ -289,3 +289,62 @@ def test_stata_med2s_ci_replay(data_dir, pfx):
         p = pci.loc[name.get(s, s)]
         for a, b in (("lo", "lo"), ("hi", "hi"), ("bse", "se"), ("nv", "reps")):
             assert _same(float(r[a]), float(p[b]), 1e-10), (s, a, r[a], p[b])
+
+
+# ---------------------------------------------------------------- review fixes (r6, 2026-12-28)
+
+def test_time_invariant_x_is_omitted_not_fatal(data_dir):
+    """An x() column constant within unit is absorbed by the unit effect: areg omits it.
+    It must not make the unadjusted b missing (it did before r6); with one mediator the
+    values equal med2s(); with two, adding it changes nothing (it is omitted)."""
+    df = pd.read_csv(data_dir / "mm2.csv")
+    df["xti"] = df.groupby("unit")["xc"].transform("first")
+    kw = dict(absorb=["unit", "time"], treatment="D", cluster="state", adjust="none")
+    r1 = med2s(df, "Y", "M1", x=["xti"], **kw)
+    m1 = med2s_multi(df, "Y", ["M1"], x=["xti"], **kw)
+    assert _same(m1.v["b_unadj"][0], r1.r["b_dev_unadj"]) and _same(m1.r["nie"], r1.r["dev_nie"])
+    m2 = med2s_multi(df, "Y", ["M1", "M2"], x=["xti"], **kw)
+    m2n = med2s_multi(df, "Y", ["M1", "M2"], **kw)
+    assert np.all(np.isfinite(m2.v["b_unadj"])) and np.isfinite(m2.r["nie"])
+    for s in ("b_unadj", "b_unadj_se"):
+        assert np.allclose(m2.v[s], m2n.v[s], rtol=1e-12, atol=0)
+    # Stata 18 areg on this panel (stata-multimed, 2026-12-28): K = 1 b_dev_se and
+    # K = 2 b_dev_unadj_se_k with x(xti) adjust(none). (med2s() itself still counts the
+    # absorbed column in N - K: 0.0312808729, a separate bug on main.)
+    assert abs(m1.v["b_unadj_se"][0] - 0.0312576933365495968) < 1e-13
+    assert np.allclose(m2.v["b_unadj_se"], [0.0344428406151829972, 0.0397479012084318018], rtol=1e-12)
+
+
+def test_boot_missing_unit_ids_left_out(clus):
+    """Rows with a missing unit id are outside the estimate; the bootstrap must leave them
+    out too (they were resampled into a fake unit). The identity draw equals the point."""
+    df, _ = clus
+    df = df.copy()
+    df["unit"] = df["unit"].astype(float)
+    df.loc[df.index[[3, 40, 77]], "unit"] = np.nan
+    G = df["cl"].nunique()
+    out = med2s_multi_ci(df, "Y", ["M1", "M2"], ["unit", "time"], "D", cluster="cl",
+                         keep_singletons=True, _picks=[np.arange(G)])
+    d, p = out["draws"].iloc[0], out["point"]
+    assert _same(d["total"], p.r["total"], 1e-11) and _same(d["nie"], p.r["nie"], 1e-11)
+
+
+def test_boot_any_error_is_a_failed_rep(two, monkeypatch):
+    """Any exception in a replicate is a failed rep (nfail), not an abort, and failed reps
+    are not counted as undefined."""
+    import med2s.multi as mm
+    df, _ = two
+    G = df["unit"].nunique()
+    real, calls = mm.med2s_multi, {"n": 0}
+
+    def flaky(*a, **k):
+        calls["n"] += 1
+        if calls["n"] == 3:                       # the second replicate
+            raise ValueError("boom")
+        return real(*a, **k)
+    monkeypatch.setattr(mm, "med2s_multi", flaky)
+    out = mm.med2s_multi_ci(df, "Y", ["M1", "M2"], ["unit", "time"], "D", cluster="unit",
+                            _picks=[np.arange(G)] * 3)
+    assert out["nfail"] == 1 and out["undefined"] == 0
+    assert out["draws"]["error"].notna().sum() == 1 and "boom" in out["draws"]["error"].dropna().iloc[0]
+    assert (out["ci"]["reps"] == 2).all()

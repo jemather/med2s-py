@@ -1,6 +1,13 @@
 """med2s_multi_sens: sensitivity to treatment-induced confounding with several mediators
 (PROTOTYPE).
 
+r3, 2026-12-28 (review fixes): the per-mediator breakdown's nonmonotone is computed (it was
+always 0): 1 if, at a scanned share above the breakdown, the NIE_k interval excludes 0 again
+on the point estimate's side (excluding it on the other side is the estimate crossing 0);
+the scan now runs over the whole grid. The point-estimate check uses the estimator's
+positive-definite rule (with its 1e-10 floor), and a point estimate without moments is an
+error (it was a KeyError, so med2s_multi_report(force=True) crashed). Results otherwise
+unchanged.
 r2, 2026-12-27, chat 1802f1b7 (branch multimed; not part of any release). r2: med2s_multi_report,
 the results table (one block per model: a joint row and a row per mediator). Design:
 /srv/med2s/notes/multimediator_design.md section 18.1; Ted's decisions 2026-12-27: covariance
@@ -25,9 +32,14 @@ Reported:
               per mediator k: the smallest share_k (others 0) at which NIE_k's contains 0.
               With correlated mediators share_k = 1 does not make b_k 0 (the joint
               regression still gives M_k part of the others' covariance, through the
-              off-diagonal of (V1 - V0)^-1), so b_k can cross 0 and come back: the search
-              scans [0, 1] in steps of .01 and bisects the first bracket. With one mediator
-              it equals the joint breakdown.
+              off-diagonal of (V1 - V0)^-1). b_k is linear in share_k at the point
+              estimate, but its percentile interval need not contain 0 over a single
+              range of share_k: the search scans [0, 1] in steps of .01 and bisects the
+              first bracket, so a range narrower than .01 can be missed; nonmonotone = 1
+              when the interval excludes 0 again, on the point estimate's side, at a
+              scanned share above the breakdown (past it, the estimate can cross 0 and
+              the interval exclude 0 on the other side: that is not flagged).
+              With one mediator it equals the joint breakdown.
   grid2       K = 2 only, optional: NIE interval over share_1 x share_2
 """
 from __future__ import annotations
@@ -144,27 +156,36 @@ def _search(f, tolerance):
     return a1, ""
 
 
-def _scan_search(f, tolerance, step=0.01):
-    """Smallest s in [0, 1] with f(s) == 1: scan, then bisect the first bracket."""
+def _scan_search(f, tolerance, step=0.01, sign0=0.0):
+    """Smallest s in [0, 1] with f(s) == 1: scan the whole grid, then bisect the first
+    bracket. Returns (share, note, nonmonotone). f returns inc0 or (inc0, side), side
+    +1 (interval above 0), -1 (below) or 0. nonmonotone (r3) = 1 if, at a scanned share
+    above the first bracket, the interval excludes 0 again on the side of sign0 (the
+    point estimate's sign at share 0). Excluding 0 on the other side is the estimate
+    having crossed 0, expected past the breakdown when share_k = 1 does not make b_k 0."""
     grid = np.round(np.arange(0, 1 + step / 2, step), 10)
-    prev = None
-    for g in grid:
-        v = f(float(g))
-        if not np.isfinite(v):
-            return NAN, "undefined (too few valid draws)"
-        if v == 1:
-            if prev is None:
-                return 0.0, "the unadjusted-for-confounding CI already includes 0"
-            a0, a1 = prev, float(g)
-            while a1 - a0 > tolerance:
-                m = (a0 + a1) / 2
-                if f(m) == 1:
-                    a1 = m
-                else:
-                    a0 = m
-            return a1, ""
-        prev = float(g)
-    return NAN, "CI excludes 0 for every share in [0, 1]"
+    ev = [f(float(g)) for g in grid]
+    vals = np.array([e[0] if isinstance(e, tuple) else e for e in ev], float)
+    sides = np.array([e[1] if isinstance(e, tuple) else NAN for e in ev], float)
+    hit = np.flatnonzero(vals == 1)
+    first = int(hit[0]) if len(hit) else len(grid)
+    if not np.all(np.isfinite(vals[:first])):         # undefined before any bracket
+        return NAN, "undefined (too few valid draws)", 0
+    if not len(hit):
+        return NAN, "CI excludes 0 for every share in [0, 1]", 0
+    i = first
+    nonmono = int(sign0 != 0 and np.any(sides[i + 1:] == sign0))
+    if i == 0:
+        return 0.0, "the unadjusted-for-confounding CI already includes 0", nonmono
+    inc0 = lambda x: (lambda e: e[0] if isinstance(e, tuple) else e)(f(x))
+    a0, a1 = float(grid[i - 1]), float(grid[i])
+    while a1 - a0 > tolerance:
+        m = (a0 + a1) / 2
+        if inc0(m) == 1:
+            a1 = m
+        else:
+            a0 = m
+    return a1, "", nonmono
 
 
 def med2s_multi_sens(ci: dict, share=DEFAULT_SHARE, level: float = 95, tolerance: float = 0.0005,
@@ -181,11 +202,11 @@ def med2s_multi_sens(ci: dict, share=DEFAULT_SHARE, level: float = 95, tolerance
         raise Med2sError("med2s_multi_sens: draws have no moments (use med2s_multi_ci r4 or later)")
     lo, hi = (100 - level) / 2, 100 - (100 - level) / 2
     dV, dc, a, tot, v1 = _mats(df, K)
+    if point.v.get("S1") is None or point.v.get("S0") is None or point.r.get("pd") != 1:
+        raise Med2sError("med2s_multi_sens: the point-estimate b is undefined (V1 - V0 not positive definite)")
     dVpe = point.v["S1"] - point.v["S0"]
     dcpe = point.v["c1"] - point.v["c0"]
     ape, tpe = point.v["a"], point.r["total"]
-    if not (np.all(np.isfinite(dVpe)) and np.linalg.eigvalsh((dVpe + dVpe.T) / 2)[0] > 0):
-        raise Med2sError("med2s_multi_sens: the point-estimate b is undefined (V1 - V0 not positive definite)")
     lowsig = int(point.r["lowsignal"] == 1)
 
     def at(s):                              # s: K-vector of shares
@@ -218,14 +239,16 @@ def med2s_multi_sens(ci: dict, share=DEFAULT_SHARE, level: float = 95, tolerance
         for j in range(K):
             what = f"NIE_{j + 1} {mediators[j]} (share_{j + 1}; others 0)"
             if K == 1:                                    # the same search, by definition
-                bd, note = bds[0][1], notes["joint NIE (common share)"]
+                bd, note, nm = bds[0][1], notes["joint NIE (common share)"], bds[0][2]
             else:
                 def f(s, j=j):
                     v = np.zeros(K)
                     v[j] = s
-                    return at(v)[f"inc0_{j + 1}"]
-                bd, note = _scan_search(f, tolerance)
-            bds.append((what, bd, 0))
+                    e = at(v)
+                    lo_, hi_ = e[f"nie{j + 1}_lo"], e[f"nie{j + 1}_hi"]
+                    return e[f"inc0_{j + 1}"], (1.0 if lo_ > 0 else -1.0 if hi_ < 0 else 0.0)
+                bd, note, nm = _scan_search(f, tolerance, sign0=float(np.sign(ape[j] * b_pe[j])))
+            bds.append((what, bd, nm))
             notes[what] = note
         BD = pd.DataFrame(bds, columns=["what", "share", "nonmonotone"])
         r["breakdown_share"] = float(BD.share.iloc[0])
