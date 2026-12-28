@@ -101,3 +101,62 @@ def test_confounder_dgp_and_true_kappa():
     bt, bp = np.mean(bt, axis=0), np.mean(bp, axis=0)
     assert np.allclose(bt, t["b"], atol=0.03), bt
     assert abs(bp[0] - t["b"][0]) > 0.1, bp                        # plain b1 is confounded
+
+
+# ---------------------------------------------------------------- results table (r2)
+
+from med2s import med2s_report  # noqa: E402
+from med2s.multisens import med2s_multi_report  # noqa: E402
+
+
+def _report_layout(ci):
+    out = _single_layout(ci)
+    d, p = ci["draws"], ci["point"]
+    out["dev_nie"], out["dev_nde"] = d["nie"].to_numpy(), d["nde"].to_numpy()
+    out["pe_dev_nie"], out["pe_dev_nde"] = p.r["nie"], p.r["nde"]
+    out["pe_sshare"] = p.v["sshare"][0]
+    return out
+
+
+@pytest.mark.parametrize("seed", [1, 2])
+def test_report_k1_equals_med2s_report(seed):
+    df, _ = simulate(units=150, b=(0.4,), beta=(0.2,), delta=(0.5,), sd_eta=(1.0,), seed=seed)
+    ci = med2s_multi_ci(df, "Y", ["M1"], ["unit", "time"], "D", cluster="unit", reps=150, seed=seed)
+    r1 = med2s_report([_report_layout(ci)], labels=["m"]).iloc[0]
+    rm = med2s_multi_report([ci], labels=["m"]).loc[("m", "(joint)")]
+    for a, b in (("total", "total"), ("total_lo", "total_lo"), ("total_hi", "total_hi"), ("nie", "nie"),
+                 ("nie_lo", "nie_lo"), ("nie_hi", "nie_hi"), ("nde", "nde"), ("nde_lo", "nde_lo"),
+                 ("nde_hi", "nde_hi"), ("sshare", "sshare"), ("breakdown", "breakdown"),
+                 ("identified", "identified"), ("t_d", "t")):
+        x, y = float(r1[a]), float(rm[b])
+        assert (np.isnan(x) and np.isnan(y)) or abs(x - y) <= 1e-12 * max(1, abs(x)), (a, x, y)
+
+
+def test_report_two_mediators(ci2):
+    ci, _ = ci2
+    T = med2s_multi_report([ci], labels=["joint model"])
+    assert list(T.index.get_level_values("row")) == ["(joint)", "M1", "M2"]
+    t = ci["ci"].set_index("stat")
+    j = T.loc[("joint model", "(joint)")]
+    assert abs(j.nie_lo - t.loc["nie", "lo"]) < 1e-12 and abs(j.total_hi - t.loc["total", "hi"]) < 1e-12
+    s = med2s_multi_sens(ci, share=(0,))
+    assert (np.isnan(j.breakdown) and np.isnan(s.r["breakdown_share"])) or j.breakdown == s.r["breakdown_share"]
+    m2 = T.loc[("joint model", "M2")]
+    assert abs(m2.nie_hi - t.loc["nie2", "hi"]) < 1e-12 and m2.t == ci["point"].v["sig_t"][1]
+    assert "joint model" in T.summary()
+
+
+def test_report_not_identified(ci2):
+    ci, _ = ci2
+    p = ci["point"]
+    r_low = dict(p.r, lowsignal=1.0)
+    v_low = dict(p.v, lowsignal=np.array([0.0, 1.0]))
+    from med2s.multi import Med2sMultiResult
+    flagged = dict(ci, point=Med2sMultiResult(mediators=p.mediators, r=r_low, v=p.v, adjust="placebo"))
+    T = med2s_multi_report([flagged])
+    assert T.identified.sum() == 0 and T.nie.isna().all() and np.isfinite(T.total.iloc[0])
+    one = dict(ci, point=Med2sMultiResult(mediators=p.mediators, r=p.r, v=v_low, adjust="placebo"))
+    T = med2s_multi_report([one])
+    assert list(T.identified) == [1, 1, 0] and np.isnan(T.nie.iloc[2]) and "drop, re-estimate" in T.summary()
+    T = med2s_multi_report([flagged], force=True)
+    assert T.identified.sum() == 3 and np.isfinite(T.nie.iloc[0])

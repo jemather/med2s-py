@@ -1,7 +1,8 @@
 """med2s_multi_sens: sensitivity to treatment-induced confounding with several mediators
 (PROTOTYPE).
 
-r1, 2026-12-27, chat 1802f1b7 (branch multimed; not part of any release). Design:
+r2, 2026-12-27, chat 1802f1b7 (branch multimed; not part of any release). r2: med2s_multi_report,
+the results table (one block per model: a joint row and a row per mediator). Design:
 /srv/med2s/notes/multimediator_design.md section 18.1; Ted's decisions 2026-12-27: covariance
 share per mediator, pi = 0 only.
 
@@ -244,3 +245,100 @@ def _nonmono(shares, has0, bd, tol):
     s, h = np.asarray(shares, float), np.asarray(has0, float)
     ok = np.isfinite(h)
     return int(np.any(ok & (s >= 0) & (s < bd - tol) & (h == 1)) or np.any(ok & (s > bd + tol) & (h == 0)))
+
+
+# ---------------------------------------------------------------- results table (r2)
+
+class Med2sMultiReport(pd.DataFrame):
+    """med2s_multi_report's table: one block per model, a joint row and a row per mediator
+    (MultiIndex: model, row). `summary()` prints the compact table."""
+
+    @property
+    def _constructor(self):
+        return pd.DataFrame
+
+    def summary(self) -> str:
+        lev = self.attrs.get("level", 95)
+
+        def num(v):
+            return "." if not np.isfinite(v) else (f"{v:,.0f}" if abs(v) >= 100 else f"{v:.3f}")
+
+        def ci(lo, hi):
+            return f"[{num(lo)},{num(hi)}]" if np.isfinite(lo) else ""
+        L = [f"Mediation results, several mediators ({lev:g}% percentile CIs; breakdown at pi = 0)",
+             f"{'Model / mediator':<22}|{'Total':>16}{'NIE':>16}{'NDE':>16}{'t':>7}{'Breakdown':>10}"]
+        for (model, row), t in self.iterrows():
+            joint = row == "(joint)"
+            name = (model if joint else "  " + row)[:21]
+            if t.identified == 1:
+                e = [num(t.total) if joint else "", num(t.nie), num(t.nde) if joint else ""]
+                c = [ci(t.total_lo, t.total_hi) if joint else "", ci(t.nie_lo, t.nie_hi),
+                     ci(t.nde_lo, t.nde_hi) if joint else ""]
+                bd = "." if not np.isfinite(t.breakdown) else f"{t.breakdown:.2f}"
+            else:
+                e = [num(t.total) if joint else "", "not ident.", "--" if joint else ""]
+                c = [ci(t.total_lo, t.total_hi) if joint else "", "" if joint else "drop, re-estimate", ""]
+                bd = "--"
+            L.append(f"{name:<22}|{e[0]:>16}{e[1]:>16}{e[2]:>16}{t.t:>7.2f}{bd:>10}")
+            L.append(f"{'':<22}|{c[0]:>16}{c[1]:>16}{c[2]:>16}")
+        return "\n".join(L)
+
+
+def med2s_multi_report(ci_list, labels=None, level: float = 95, export: str | None = None,
+                       force: bool = False) -> Med2sMultiReport:
+    """The main results table for one or more med2s_multi_ci results (one model each).
+
+    Per model, a joint row (total, NIE, NDE with percentile CIs, the joint t, the joint
+    breakdown share) and a row per mediator (NIE_k with CI, t_k, signal share, its own
+    breakdown share). Joint flag fired: the model's NIE, NDE and breakdowns are reported as
+    not identified; a mediator's flag fired: that mediator's NIE_k and breakdown are (drop
+    it and re-estimate). force=True reports them anyway. With one mediator the joint row
+    equals med2s_report's row for the same draws.
+    """
+    if not isinstance(ci_list, (list, tuple)):
+        ci_list = [ci_list]
+    if labels is not None and len(labels) != len(ci_list):
+        raise Med2sError(f"{len(labels)} labels for {len(ci_list)} models")
+    plo, phi = (100 - level) / 2, 100 - (100 - level) / 2
+    rows, idx = [], []
+    for i, ci in enumerate(ci_list):
+        p, d = ci["point"], ci["draws"]
+        K = len(p.mediators)
+        model = labels[i] if labels is not None else " + ".join(p.mediators)
+
+        def interval(col):
+            v = d[col].to_numpy(float) if col in d else np.array([])
+            ok = np.isfinite(v).sum() > 1
+            return (stata_pctile(v, plo), stata_pctile(v, phi)) if ok else (NAN, NAN)
+        ident = int(p.r["lowsignal"] != 1 and np.isfinite(p.r["nie"]))
+        sens = None
+        if ident or force:
+            try:
+                sens = med2s_multi_sens(ci, share=(0,), level=level, force=force)
+            except Med2sError:
+                sens = None
+        tl, th = interval("total")
+        nl, nh = interval("nie")
+        dl, dh = interval("nde")
+        show = ident or force
+        rows.append(dict(total=p.r["total"], total_lo=tl, total_hi=th,
+                         nie=p.r["nie"] if show else NAN, nie_lo=nl if show else NAN, nie_hi=nh if show else NAN,
+                         nde=p.r["nde"] if show else NAN, nde_lo=dl if show else NAN, nde_hi=dh if show else NAN,
+                         t=p.r["sig_lam_t"], sshare=p.v["sshare"][0] if K == 1 else NAN,
+                         breakdown=sens.r.get("breakdown_share", NAN) if (sens is not None and show) else NAN,
+                         identified=int(show)))
+        idx.append((model, "(joint)"))
+        for j in range(K):
+            ik = int(show and p.v["lowsignal"][j] != 1) if not force else int(show)
+            kl, kh = interval(f"nie{j + 1}")
+            rows.append(dict(total=NAN, total_lo=NAN, total_hi=NAN,
+                             nie=p.v["nie"][j] if ik else NAN, nie_lo=kl if ik else NAN, nie_hi=kh if ik else NAN,
+                             nde=NAN, nde_lo=NAN, nde_hi=NAN, t=p.v["sig_t"][j], sshare=p.v["sshare"][j],
+                             breakdown=sens.r.get(f"breakdown_share{j + 1}", NAN) if (sens is not None and ik) else NAN,
+                             identified=ik))
+            idx.append((model, p.mediators[j]))
+    T = Med2sMultiReport(rows, index=pd.MultiIndex.from_tuples(idx, names=["model", "row"]))
+    T.attrs.update(level=level, force=force)
+    if export:
+        T.reset_index().to_csv(export, index=False)
+    return T
