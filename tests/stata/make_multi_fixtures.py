@@ -1,6 +1,7 @@
 """Reference values from the Python multi-mediator prototype, for the Stata and R ports.
 
-r1, 2026-12-28, branch multimed (chat 60827d72). Python is the reference for this work
+r2, 2026-12-28, branch multimed (chat 60827d72). r2: med2s_multi_diag values (mm_diag.csv,
+mm_diag_placebo.csv). r1: point estimates and bootstrap draws. Python is the reference for this work
 (CLAUDE.md: Python primary for new features); Stata and R tests read these files.
 
 Run from the med2s-py checkout on branch multimed:
@@ -15,6 +16,11 @@ Writes to tests/data/:
     mm_bs_draws.csv               fixed cluster draws: panel, rep, k, state (the original
                                   state label of the k-th drawn cluster)
     mm_bs_stats.csv               med2s_multi on each of those resamples: panel, rep, name, value
+    mmg.csv                       a K = 2 panel with joint growth and a unit trend in M2
+                                  (diagnostics only)
+    mm_diag.csv                   med2s_multi_diag: panel, spec, weighted, name, value
+                                  (DIAG_SPECS; names as in Med2sMultiDiag.r)
+    mm_diag_placebo.csv           its placebo grid: panel, spec, weighted, row, col, value
 
 Names: scalars as in Med2sMultiResult.r (total, nie, nde, sig_lam, ...); per-mediator values
 with the mediator's position appended (a1, b2, nie_k1, sig_t3, ...); moments c1_1, c0_2, S1_12,
@@ -27,6 +33,7 @@ import numpy as np
 import pandas as pd
 
 from med2s.multi import med2s_multi, med2s_multi_ci
+from med2s.multidiag import med2s_multi_diag
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -39,6 +46,10 @@ SPECS = [dict(cluster="unit"), dict(cluster="state"), dict(adjust="none", cluste
          dict(covars=["xc"], cluster="state"), dict(), dict(cluster="cl_str"),
          dict(x=["xc"], adjust="none", cluster="state"), dict(sigcrit=None, cluster="state"),
          dict(adjgap=0, adjk=4, cluster="state")]
+DIAG_SPECS = [dict(cluster="state"), dict(cluster="unit"), dict(cluster="state", anticipation=1),
+              dict(cluster="state", covars=["xc"]), dict(cluster="state", x=["xc"]),
+              dict(cluster="state", keep_singletons=True),
+              dict(cluster="cl_str", antk=3, gap=(0, 2), k=(2, 3))]
 STATES = 15
 BS_REPS = 25
 
@@ -63,6 +74,13 @@ def panels():
     pc, _ = simulate(units=150, seed=13)
     pc["M2"] = 2 * pc["M1"] + 1
     return {"mm2": _extras(p2, 21), "mm3": _extras(p3, 22), "mmcol": _extras(pc, 23)}
+
+
+def growth_panel():
+    """Diagnostics only: M2's shift and the direct effect both grow with event time, so the
+    joint-growth flag fires for M2 (and the unit-trend test sees M2's trend)."""
+    pg, _ = simulate(units=300, seed=14, rho_eta=0.4, rho_n=0.3, gdelta2=0.1, gtau=0.1, trend2=0.05)
+    return _extras(pg, 24)
 
 
 def flat(res):
@@ -145,7 +163,33 @@ def main():
         assert "error" not in out["draws"] or out["draws"]["error"].isna().all()
     fd.close()
     fs.close()
-    print(f"wrote {len(rows)} point values; {BS_REPS} draws per panel")
+
+    # med2s_multi_diag (mmg: diagnostics only)
+    drows, prows = [], []
+    pg = growth_panel()
+    pg.to_csv(DATA / "mmg.csv", index=False, float_format="%.17g")
+    for pname, df in {**ps, "mmg": pg}.items():
+        K = sum(c.startswith("M") for c in df.columns)
+        meds = [f"M{k}" for k in range(1, K + 1)]
+        specs = range(len(DIAG_SPECS)) if pname not in ("mmcol", "mmg") else [0]
+        for i in specs:
+            for w in (False, True):
+                d = med2s_multi_diag(df, "Y", meds, ["unit", "time"], "D",
+                                     weights="wt" if w else None, **DIAG_SPECS[i])
+                for k, v in d.r.items():
+                    drows.append((pname, i, int(w), k, fmt(v)))
+                for ri, row in enumerate(d.placebo.itertuples(index=False), start=1):
+                    for col, v in row._asdict().items():
+                        prows.append((pname, i, int(w), ri, col, fmt(v)))
+    with open(DATA / "mm_diag.csv", "w") as f:
+        f.write("panel,spec,weighted,name,value\n")
+        for r in drows:
+            f.write(",".join(map(str, r)) + "\n")
+    with open(DATA / "mm_diag_placebo.csv", "w") as f:
+        f.write("panel,spec,weighted,row,col,value\n")
+        for r in prows:
+            f.write(",".join(map(str, r)) + "\n")
+    print(f"wrote {len(rows)} point values; {BS_REPS} draws per panel; {len(drows)} diag values")
 
 
 if __name__ == "__main__":
